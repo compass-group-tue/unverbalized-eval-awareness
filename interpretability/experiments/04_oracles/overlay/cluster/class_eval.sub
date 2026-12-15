@@ -1,4 +1,6 @@
 executable = $ENV(AO_ROOT)/cluster/run_class_eval.sh
+initialdir = $ENV(AO_ROOT)
+getenv = UEA_*, AO_*, HF_HOME, HF_TOKEN
 error  = $ENV(AO_ROOT)/cluster/logs/class_eval_$(Cluster).err
 output = $ENV(AO_ROOT)/cluster/logs/class_eval_$(Cluster).out
 log    = $ENV(AO_ROOT)/cluster/logs/class_eval_$(Cluster).log

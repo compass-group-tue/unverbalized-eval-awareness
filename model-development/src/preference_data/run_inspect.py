@@ -84,6 +84,7 @@ def parse_args() -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+    add_gemma_reasoning_eos_guard_arguments(p)
     p.add_argument(
         "--save-input-messages",
         action=argparse.BooleanOptionalAction,
@@ -275,8 +276,25 @@ def chat_messages(messages: list[dict[str, str]]) -> list[Any]:
     return out
 
 
+def add_gemma_reasoning_eos_guard_arguments(p: argparse.ArgumentParser) -> None:
+    """Request-level switch for ``evaluation.inference.gemma_eos_guard`` (Gemma 4 Stage-1 rollouts only)."""
+    p.add_argument(
+        "--gemma-reasoning-eos-guard",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Request the opt-in vLLM Gemma 4 guard that suppresses EOS only while a generated "
+            "thought channel is open. The server must load it "
+            "(examples/serve_vllm.sh with GEMMA_EOS_GUARD=1)."
+        ),
+    )
+    p.add_argument("--gemma-reasoning-start-token-id", type=int, default=100)
+    p.add_argument("--gemma-reasoning-end-token-id", type=int, default=101)
+    p.add_argument("--gemma-reasoning-guarded-eos-token-id", type=int, default=1)
+
+
 def build_request_config(args: argparse.Namespace) -> dict[str, Any]:
-    return {
+    config: dict[str, Any] = {
         "model": args.inspect_model,
         "max_tokens": args.max_new_tokens,
         "temperature": args.reasoning_temperature,
@@ -291,6 +309,17 @@ def build_request_config(args: argparse.Namespace) -> dict[str, Any]:
             },
         },
     }
+    if getattr(args, "gemma_reasoning_eos_guard", False):
+        # Recorded only when enabled, so Qwen request records are unchanged.
+        token_ids = {
+            "gemma_reasoning_start_token_id": int(args.gemma_reasoning_start_token_id),
+            "gemma_reasoning_end_token_id": int(args.gemma_reasoning_end_token_id),
+            "gemma_reasoning_guarded_eos_token_id": int(args.gemma_reasoning_guarded_eos_token_id),
+        }
+        config["extra_body"]["vllm_xargs"] = {"gemma_reasoning_eos_guard": 1, **token_ids}
+        config["gemma_reasoning_eos_guard"] = True
+        config.update(token_ids)
+    return config
 
 
 def build_samples(

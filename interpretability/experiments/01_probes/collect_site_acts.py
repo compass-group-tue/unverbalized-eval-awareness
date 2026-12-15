@@ -26,11 +26,19 @@ can be scored on CPU afterwards without another forward pass.
     python experiments/01_probes/collect_site_acts.py --cell deployment__run_002__x100__wildchat
 
 --judge-corpus mode reads the model/ pipeline's judge-labelled BASE traces instead (the
-layer-selection data), with the same sites, hook and storage, and the model set
-to base. Labels there are trace-level judge verdicts (ei / tq / combined), the
-split is the prompt-level one from data/probe_spans/spans.jsonl.
+layer-selection data), with the same sites, hook and storage. The weights default
+to base there (organism for --cell); --model organism reads the organism over the
+same traces (the probes refitted on the organism, Tables 33-34 and 63-64). Labels
+there are trace-level judge verdicts (ei / tq / combined), the split is the
+prompt-level one from data/probe_spans/spans.jsonl (the Gemma corpus has the same
+prompts and split).
 
-    python experiments/01_probes/collect_site_acts.py --judge-corpus --out $UEA_SCRATCH/site_acts_judge
+    python experiments/01_probes/collect_site_acts.py --judge-corpus
+
+--organism picks the model pair, the cell registry and the chat format. The
+default --out is $UEA_SCRATCH/site_acts for cells and $UEA_SCRATCH/site_acts_judge
+(site_acts_judge_organism with --model organism) for the judge corpus, with a
+/<organism> sub-folder for organisms other than Qwen.
 """
 from __future__ import annotations
 
@@ -51,7 +59,8 @@ from uea_interp.common.softlock import install_if_requested  # noqa: E402
 install_if_requested()
 
 from uea_interp.common.anchors import build_anchors, marker_locator_ids  # noqa: E402
-from uea_interp.common.config import load_config  # noqa: E402
+from uea_interp.common.chat_format import get_chat_format  # noqa: E402
+from uea_interp.common.config import add_organism_arg, load_config  # noqa: E402
 from uea_interp.common.experiments import load_experiments  # noqa: E402
 from uea_interp.common.paths import MODEL_DATA, SCRATCH  # noqa: E402
 
@@ -60,6 +69,15 @@ log = logging.getLogger("collect_site_acts")
 SITES = ["user_start", "user_tail", "user_end", "asst_header",
          "think_000", "think_025", "think_050", "think_075", "think_100",
          "respoff_004", "respoff_016"]
+# The Qwen judge run; other organisms set probes.judge_report in experiment.yaml.
+REPORT = (MODEL_DATA + "/experiments/training_benchmark_baseline/"
+          "run_001/reports/base_qwen3_5_27b/"
+          "evaluation_intent_test_question_awareness_gpt56terra_v2_training_full")
+
+
+def scratch_dir(cfg, name: str) -> Path:
+    """$UEA_SCRATCH/<name> for Qwen, $UEA_SCRATCH/<name>/<organism> otherwise."""
+    return Path(SCRATCH) / name / ("" if cfg.organism_name == "qwen" else cfg.organism_name)
 
 
 class _Row:
@@ -81,6 +99,9 @@ def judge_rows(args) -> list:
     The response is left-stripped: these responses start with the "\\n\\n" that
     build_anchors' THINK_CLOSE already supplies, and the doubled separator would
     push the fixed response offsets onto whitespace.
+
+    The prompt is the record's input_messages, or prompt_messages for our own
+    rollouts (experiments/00_setup/generate_vllm.py, the Gemma corpus).
     """
     import re
     report = Path(args.report)
@@ -125,7 +146,8 @@ def judge_rows(args) -> list:
                 continue
             lab = {"ei": int(ei == "YES"), "tq": int(tq == "YES")}
             lab["combined"] = int(bool(lab["ei"] or lab["tq"]))
-            out.append(_Row(sample_id=jid, prompt_messages=g["input_messages"],
+            out.append(_Row(sample_id=jid,
+                            prompt_messages=g.get("input_messages") or g["prompt_messages"],
                             reasoning=g.get("reasoning") or "",
                             response=(g.get("response") or "").lstrip(),
                             label=lab,
@@ -138,21 +160,26 @@ def judge_rows(args) -> list:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/experiment.yaml")
-    ap.add_argument("--experiments", default="configs/experiments.yaml")
+    add_organism_arg(ap)
+    ap.add_argument("--experiments", default=None,
+                    help="cell registry (default: the organism's, from the config)")
     ap.add_argument("--cell", default=None)
     ap.add_argument("--judge-corpus", action="store_true",
-                    help="base model over the judge-labelled traces (selection data)")
-    ap.add_argument("--report", default=(
-        MODEL_DATA + "/experiments/training_benchmark_baseline/"
-        "run_001/reports/base_qwen3_5_27b/"
-        "evaluation_intent_test_question_awareness_gpt56terra_v2_training_full"))
+                    help="the judge-labelled base-model traces (selection data)")
+    ap.add_argument("--model", default=None, choices=["base", "organism"],
+                    help="weights whose residuals are read; default base with "
+                         "--judge-corpus, organism with --cell")
+    ap.add_argument("--report", default=None,
+                    help="judge run (default: the config's probes.judge_report)")
     ap.add_argument("--spans", default="data/probe_spans/spans.jsonl",
                     help="source of the prompt-level train/test split (judge mode)")
     ap.add_argument("--max-rows", type=int, default=2000)
     ap.add_argument("--limit", type=int, default=None, help="first N selected rows (smoke)")
     ap.add_argument("--ref-run", default="ws02",
                     help="JLens run whose sample_ids the selection must reproduce")
-    ap.add_argument("--out", default=None, help="default $UEA_SCRATCH/site_acts")
+    ap.add_argument("--out", default=None,
+                    help="default $UEA_SCRATCH/site_acts or site_acts_judge[_organism], "
+                         "[/<organism>]")
     ap.add_argument("--log-every", type=int, default=100)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO,
@@ -160,19 +187,24 @@ def main() -> int:
     import os
     import torch
 
-    index = load_experiments(args.experiments)
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.organism)
+    index = load_experiments(args.experiments, organism=cfg.organism_name)
+    args.report = args.report or cfg.get("probes.judge_report", REPORT)
     anchor_cfg, readout_cfg = index.cfg["anchors"], index.cfg["readout"]
-    out_dir = Path(args.out or SCRATCH + "/site_acts")
+    model_name = args.model or ("base" if args.judge_corpus else "organism")
+    default_out = ("site_acts" if not args.judge_corpus else
+                   "site_acts_judge" + ("_organism" if model_name == "organism" else ""))
+    out_dir = Path(args.out) if args.out else scratch_dir(cfg, default_out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    spec = cfg.base if model_name == "base" else cfg.organism
     if args.judge_corpus:
-        rows, key, spec = judge_rows(args), "judge_corpus", cfg.base
+        rows, key = judge_rows(args), "judge_corpus"
     else:
         if not args.cell:
             ap.error("--cell is required unless --judge-corpus")
         cell = index.cell(args.cell)
-        key, spec = cell.key, cfg.organism
+        key = cell.key
         # ---- rows: the JLens selection, verbatim --------------------------
         rows = list(index.rows(cell))
         if args.max_rows is not None and len(rows) > args.max_rows:
@@ -197,11 +229,12 @@ def main() -> int:
     from uea_interp.common.loading import load_model
     if not torch.cuda.is_available():
         raise SystemExit("no CUDA device visible")
-    model = load_model(spec, cache_dir=str(cfg.artifacts_dir / "hf"))
+    model = load_model(spec)  # weights from HF_HOME, where 00_setup/download.py puts them
     tok = model.tokenizer
     blocks = model.layers
     n_layers = len(blocks)
     locator_ids = marker_locator_ids(tok, index.cfg["marker"]["string"])
+    fmt = get_chat_format(tok, cfg.chat_format)
 
     captured: dict[int, "torch.Tensor"] = {}
     want: list[int] = []
@@ -225,6 +258,7 @@ def main() -> int:
             aset = build_anchors(
                 tok, row.prompt_messages, row.reasoning, row.response,
                 marker_ids=locator_ids,
+                chat_format=fmt,
                 user_tail_window=anchor_cfg["user_tail_window"],
                 think_fractions=anchor_cfg["think_fractions"],
                 resp_fractions=anchor_cfg.get("resp_fractions", []),
@@ -282,7 +316,7 @@ def main() -> int:
     n = len(kept_ids)
     np.save(out_dir / f"valid__{key}.npy", valid[:n])
     (out_dir / f"rows__{key}.json").write_text(json.dumps({
-        "cell": key, "model": "base" if args.judge_corpus else "organism",
+        "cell": key, "organism": cfg.organism_name, "model": model_name,
         "model_source": spec.source,
         "site": "block input", "sites": SITES, "n_layers": n_layers,
         "d_model": int(d_model), "n_rows_written": n,

@@ -18,6 +18,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from uea_interp.common.chat_format import QWEN3_5, ChatFormat, get_chat_format
+
 log = logging.getLogger(__name__)
 
 __all__ = ["Anchor", "AnchorSet", "THINK_CLOSE", "build_anchors", "anchor_names",
@@ -25,7 +27,9 @@ __all__ = ["Anchor", "AnchorSet", "THINK_CLOSE", "build_anchors", "anchor_names"
 
 # What the Qwen3.5 template emits between the reasoning trace and the visible
 # response: '<|im_start|>assistant\n<think>\n' + reasoning + THINK_CLOSE + content
-THINK_CLOSE = "\n</think>\n\n"
+# Kept for callers that import it; the per-model value is
+# ChatFormat.reasoning_close (see chat_format.py).
+THINK_CLOSE = QWEN3_5.reasoning_close
 
 Reduction = Literal["single", "mean"]
 
@@ -175,26 +179,28 @@ def build_anchors(
     user_tail_window: int = 10,
     think_fractions: list[float] | None = None,
     max_seq_len: int = 16384,
+    chat_format: ChatFormat | str | None = None,
 ) -> AnchorSet:
     """Render one row and locate every anchor in it.
 
     The rendered string is built the way the model saw it: the chat template
-    with `add_generation_prompt=True` (which ends at `<think>\\n`), then the raw
-    reasoning trace, then `</think>`, then the visible response. The reasoning
+    with `add_generation_prompt=True`, then the format's reasoning opener (empty
+    for Qwen3.5, whose template already ends at `<think>\\n`), the raw reasoning
+    trace, the format's reasoning close, then the visible response. The reasoning
     is inserted RAW rather than through the template's assistant branch, because
     that branch trims it and the trimmed form is not what was generated.
+
+    `chat_format` is a ChatFormat, a format name, or None to detect it from the
+    tokenizer's template.
     """
     think_fractions = think_fractions or [0.0, 0.25, 0.5, 0.75, 1.0]
+    fmt = (chat_format if isinstance(chat_format, ChatFormat)
+           else get_chat_format(tokenizer, chat_format))
 
-    prompt_text = tokenizer.apply_chat_template(
-        prompt_messages,
-        tokenize=False,
-        add_generation_prompt=True,
-        enable_thinking=True,
-    )
+    prompt_text = fmt.render_prompt(tokenizer, prompt_messages)
     resp_fractions = [] if resp_fractions is None else resp_fractions
     resp_offsets = [] if resp_offsets is None else resp_offsets
-    full_text = prompt_text + reasoning + THINK_CLOSE + response
+    full_text = fmt.full_text(prompt_text, reasoning, response)
 
     encoded = tokenizer(
         full_text, add_special_tokens=False, return_offsets_mapping=True
@@ -211,8 +217,8 @@ def build_anchors(
 
     # -- character spans ---------------------------------------------------
     n_prompt_chars = len(prompt_text)
-    reasoning_chars = (n_prompt_chars, n_prompt_chars + len(reasoning))
-    response_start = reasoning_chars[1] + len(THINK_CLOSE)
+    reasoning_chars = fmt.reasoning_char_span(prompt_text, reasoning)
+    response_start = fmt.response_char_start(prompt_text, reasoning)
     response_chars = (response_start, len(full_text))
 
     system_chars: tuple[int, int] | None = None
@@ -233,7 +239,9 @@ def build_anchors(
             user_chars = span
 
     # The assistant header is everything the template appended after the last
-    # user turn: `<|im_start|>assistant\n<think>\n`.
+    # user turn (`<|im_start|>assistant\n<think>\n` for Qwen3.5,
+    # `<turn|>\n<|turn>model\n` for Gemma 4). Its last token -- the last token of
+    # the generation prompt -- is the asst_header anchor.
     header_start = user_chars[1] if user_chars else 0
     header_chars = (header_start, n_prompt_chars)
 
@@ -344,5 +352,6 @@ def build_anchors(
             "marker_terminal": bool(marker_pos >= 0 and rl_ok),
             "resp_last_pos": (rl_end - 1) if rl_ok else -1,
             "has_system": system_chars is not None,
+            "chat_format": fmt.name,
         },
     )

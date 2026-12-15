@@ -1,9 +1,10 @@
-"""torchrun entrypoint for nl_probes/sft.py on this cluster.
+"""torchrun entrypoint for nl_probes/sft.py.
 
 Only job: install the soft file lock before anything from huggingface_hub /
-datasets / transformers touches the cache on /fast (Lustre has no file locking,
-and the default filelock will block forever there). Then hand off to sft.py
-unmodified, so the training recipe stays exactly as upstream wrote it.
+datasets / transformers touches the cache (on a filesystem without file
+locking the default filelock blocks forever). Then hand off to sft.py
+unmodified, so the training recipe stays exactly as upstream wrote
+it. AO_MODEL_NAME picks the base model (cluster/run_train.sh sets it).
 """
 
 import runpy

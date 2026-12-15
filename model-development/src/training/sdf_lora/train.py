@@ -36,7 +36,7 @@ from transformers import (
     TrainingArguments,
 )
 
-from training.common.model_profiles import MODEL_PROFILES
+from training.common.model_profiles import MODEL_PROFILES, profile_exclude_modules
 
 os.environ.setdefault("SOFT_FILELOCK", "1")
 
@@ -585,6 +585,7 @@ def tokenize_sdf_row(
     *,
     sdf_doc_prefix: str,
     mask_sdf_doc_prefix: bool,
+    sdf_append_eos: bool = False,
 ) -> TokenizedExample | None:
     text = row.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -598,6 +599,17 @@ def tokenize_sdf_row(
             labels = ([-100] * len(prefix_ids)) + labels
         else:
             labels = prefix_ids + labels
+    if sdf_append_eos:
+        eos_token_id = tokenizer.eos_token_id
+        if eos_token_id is None:
+            raise ValueError("--sdf-append-eos requires a tokenizer with eos_token_id set.")
+        # Add a trainable document-boundary token before truncation. Random
+        # windows therefore retain EOS only when they include the true end of
+        # the source document; arbitrary middle windows are not labelled as
+        # document endings.
+        if not input_ids or input_ids[-1] != int(eos_token_id):
+            input_ids.append(int(eos_token_id))
+            labels.append(int(eos_token_id))
     mm_token_type_ids = [0] * len(input_ids)
     input_ids, labels, mm_token_type_ids = truncate_pair(
         input_ids,
@@ -682,6 +694,7 @@ class PlannedTrainingDataset(Dataset):
         *,
         sdf_doc_prefix: str,
         mask_sdf_doc_prefix: bool,
+        sdf_append_eos: bool = False,
     ):
         self.plans = plans
         self.tokenizer = tokenizer
@@ -689,6 +702,7 @@ class PlannedTrainingDataset(Dataset):
         self.sft_thinking_cfg = sft_thinking_cfg
         self.sdf_doc_prefix = sdf_doc_prefix
         self.mask_sdf_doc_prefix = mask_sdf_doc_prefix
+        self.sdf_append_eos = sdf_append_eos
         self.handles: dict[str, Any] = {}
 
     def __len__(self) -> int:
@@ -730,6 +744,7 @@ class PlannedTrainingDataset(Dataset):
                 plan.bucket,
                 sdf_doc_prefix=self.sdf_doc_prefix,
                 mask_sdf_doc_prefix=self.mask_sdf_doc_prefix,
+                sdf_append_eos=self.sdf_append_eos,
             )
         else:
             ex = tokenize_sft_row(
@@ -1159,6 +1174,13 @@ def build_model(args):
     target_modules = args.target_modules
     if isinstance(target_modules, list) and len(target_modules) == 1:
         target_modules = target_modules[0]
+    lora_kwargs: dict[str, Any] = {}
+    # PEFT treats a string as a full-name regex, while a list contains only
+    # exact names or suffixes. Gemma 4 uses a regex here to exclude every
+    # descendant of its multimodal towers, not only the tower root module.
+    exclude_modules = profile_exclude_modules(args.exclude_modules)
+    if exclude_modules is not None:
+        lora_kwargs["exclude_modules"] = exclude_modules
     lora_cfg = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
@@ -1166,6 +1188,7 @@ def build_model(args):
         bias="none",
         target_modules=target_modules,
         task_type="CAUSAL_LM",
+        **lora_kwargs,
     )
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
@@ -1185,6 +1208,14 @@ def resolve_model_profile_args(args: argparse.Namespace) -> argparse.Namespace:
             args.target_modules = profile_target_modules
         else:
             args.target_modules = list(profile_target_modules)
+    if args.exclude_modules is None:
+        args.exclude_modules = profile.get("exclude_modules")
+    if args.lora_r is None:
+        args.lora_r = int(profile["lora_r"])
+    if args.lora_alpha is None:
+        args.lora_alpha = int(profile["lora_alpha"])
+    if args.sdf_append_eos is None:
+        args.sdf_append_eos = bool(profile.get("sdf_append_eos", False))
     if args.sft_thinking_control_placement is None:
         args.sft_thinking_control_placement = profile["sft_thinking_control_placement"]
     if args.sft_reasoning_control is None:
@@ -1269,6 +1300,16 @@ def parse_args() -> argparse.Namespace:
         help="Mask SDF doc-prefix tokens out of the LM loss when --sdf-doc-prefix is set.",
     )
     p.add_argument(
+        "--sdf-append-eos",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Append one trainable tokenizer EOS token to each complete SDF document before truncation; "
+            "a truncated random window keeps it only if it includes the true document end. Defaults to the "
+            "model profile (on for gemma4_31b, off for the Qwen profiles)."
+        ),
+    )
+    p.add_argument(
         "--hp-save-steps",
         type=int,
         default=0,
@@ -1294,13 +1335,22 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--eval-max-new-tokens", type=int, default=768)
     p.add_argument("--eval-tensor-parallel-size", type=int, default=1)
 
-    p.add_argument("--lora-r", type=int, default=64)
-    p.add_argument("--lora-alpha", type=int, default=128)
+    p.add_argument("--lora-r", type=int, default=None, help="Defaults to the model profile (64 Qwen, 128 Gemma 4).")
+    p.add_argument("--lora-alpha", type=int, default=None, help="Defaults to the model profile (128 Qwen, 256 Gemma 4).")
     p.add_argument("--lora-dropout", type=float, default=0.05)
     p.add_argument("--bf16", action="store_true", default=True)
     p.add_argument("--no-bf16", dest="bf16", action="store_false")
     p.add_argument("--attn-implementation", default=None)
     p.add_argument("--target-modules", nargs="+", default=None)
+    p.add_argument(
+        "--exclude-modules",
+        nargs="+",
+        default=None,
+        help=(
+            "Module names PEFT leaves without LoRA. A single value is a full-name regex; several values are "
+            "exact names or suffixes. Defaults to the model profile (Gemma 4's vision/audio towers)."
+        ),
+    )
     args = p.parse_args()
     if args.data_root:
         args.train_data_root = args.data_root
@@ -1362,6 +1412,7 @@ def run_phase(
         sft_thinking_cfg=sft_thinking_cfg,
         sdf_doc_prefix=args.sdf_doc_prefix,
         mask_sdf_doc_prefix=args.mask_sdf_doc_prefix,
+        sdf_append_eos=args.sdf_append_eos,
     )
     trainer_args = build_training_args(args, for_val_phase=for_val_phase)
     callbacks: list[TrainerCallback] = []
@@ -1549,6 +1600,10 @@ def main() -> int:
             json.dump(
                 {
                     "time_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "training_config": {
+                        "model_profile": args.model_profile,
+                        "sdf_append_eos": bool(args.sdf_append_eos),
+                    },
                     "phase1": phase1,
                     "phase2": phase2,
                 },

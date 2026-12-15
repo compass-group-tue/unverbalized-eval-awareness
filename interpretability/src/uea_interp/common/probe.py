@@ -1,5 +1,5 @@
-# Shared probe statistics. Kept out of the scripts so the plain and crossed
-# analyses cannot drift in how they compute an AUC or a null.
+# Shared probe statistics. Kept out of the scripts so they cannot drift in how
+# they compute an AUC or a null.
 from __future__ import annotations
 
 import numpy as np

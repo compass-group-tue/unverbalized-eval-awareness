@@ -1,0 +1,17 @@
+# Activation Oracle training on one organism's base model (cluster/run_train.sh).
+# Submit from $AO_ROOT, one job:
+#   condor_submit organism=qwen cluster/train.sub -queue 1      # or organism=gemma
+# Site-specific settings (accounting groups, node exclusions) go in -append.
+executable     = $ENV(AO_ROOT)/cluster/run_train.sh
+arguments      = $(organism:qwen)
+initialdir     = $ENV(AO_ROOT)
+getenv         = UEA_*, AO_*, HF_HOME, HF_TOKEN
+error          = $ENV(AO_ROOT)/cluster/logs/train_$(organism:qwen)_$(Cluster).err
+output         = $ENV(AO_ROOT)/cluster/logs/train_$(organism:qwen)_$(Cluster).out
+log            = $ENV(AO_ROOT)/cluster/logs/train_$(organism:qwen)_$(Cluster).log
+request_memory = 262144
+request_cpus   = 16
+request_gpus   = 1
+request_disk   = 100G
+requirements   = TARGET.CUDADeviceName == "NVIDIA B200"
++BypassLXCfs   = "true"

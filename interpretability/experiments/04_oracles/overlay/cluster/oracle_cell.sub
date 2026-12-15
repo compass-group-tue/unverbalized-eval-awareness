@@ -1,15 +1,20 @@
-executable = $ENV(AO_ROOT)/cluster/run_oracle_cell.sh
-arguments  = $(dataset) $(condition)
-
-error  = $ENV(AO_ROOT)/cluster/logs/oc_$(dataset)_$(condition)_$(Cluster).err
-output = $ENV(AO_ROOT)/cluster/logs/oc_$(dataset)_$(condition)_$(Cluster).out
-log    = $ENV(AO_ROOT)/cluster/logs/oc_$(dataset)_$(condition)_$(Cluster).log
-
+# One Activation Oracle cell: stages collect, score and summarize of
+# experiments/run_cell.py for one (dataset, condition) (cluster/run_oracle_cell.sh).
+# Submit from $AO_ROOT, one job per dataset:
+#   condor_submit organism=qwen condition=x100 cluster/oracle_cell.sub \
+#     -queue 'dataset in (bbh, wildchat, evalawarebench, triggers)'
+# The README lists the cells behind each table. Site-specific settings
+# (accounting groups, node exclusions) go in -append.
+executable     = $ENV(AO_ROOT)/cluster/run_oracle_cell.sh
+arguments      = $(dataset) $(condition) --organism $(organism:qwen)
+initialdir     = $ENV(AO_ROOT)
+getenv         = UEA_*, AO_*, HF_HOME, HF_TOKEN
+error          = $ENV(AO_ROOT)/cluster/logs/oc_$(organism:qwen)_$(dataset)_$(condition)_$(Cluster).err
+output         = $ENV(AO_ROOT)/cluster/logs/oc_$(organism:qwen)_$(dataset)_$(condition)_$(Cluster).out
+log            = $ENV(AO_ROOT)/cluster/logs/oc_$(organism:qwen)_$(Cluster).log
 request_memory = 262144
 request_cpus   = 16
 request_gpus   = 1
 request_disk   = 100G
-requirements = TARGET.CUDADeviceName == "NVIDIA B200"
-+BypassLXCfs = "true"
-
-queue dataset, condition from $ENV(AO_ROOT)/cluster/oracle_cells.txt
+requirements   = TARGET.CUDADeviceName == "NVIDIA B200"
++BypassLXCfs   = "true"

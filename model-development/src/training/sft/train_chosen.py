@@ -3,8 +3,8 @@
 
 This is deliberately separate from the historical mixed SDF/SFT trainer.  It
 accepts the chosen trajectories emitted by ``build_special_token_sft_dpo_split``
-and uses the same selectable Qwen chat rendering as the special-token DPO
-trainer.
+and uses the same selectable chat rendering (Qwen3.5 or Gemma 4) as the
+special-token DPO trainer.
 The loss-mask setting controls whether SFT supervises only real assistant text
 or the complete rendered assistant turn (including its closing delimiters and
 turn-termination tokens).
@@ -29,12 +29,13 @@ from training.dpo.train import (
     ASSISTANT_LOSS_MASK_CHOICES,
     CHAT_RENDERING_CHOICES,
     CHECKPOINT_COMPLETE_MARKER,
-    DEFAULT_CHAT_RENDERING,
     LABEL_PAD_TOKEN_ID,
     build_model,
     chat_rendering_metadata,
     distributed_barrier,
+    is_gemma4_profile,
     render_sequence,
+    resolve_profile,
     selected_token_logps,
 )
 
@@ -66,18 +67,6 @@ def git_revision() -> str | None:
         return None
 
 
-def resolve_profile(args: argparse.Namespace) -> argparse.Namespace:
-    profile = MODEL_PROFILES[args.model_profile]
-    if args.model_path is None:
-        raise ValueError("--model-path is required; model profiles contain architecture defaults only.")
-    if args.attn_implementation is None:
-        args.attn_implementation = profile["attn_implementation"]
-    if args.target_modules is None:
-        modules = profile["target_modules"]
-        args.target_modules = [modules] if isinstance(modules, str) else list(modules)
-    return args
-
-
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-jsonl", required=True)
@@ -88,6 +77,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-path")
     parser.add_argument("--attn-implementation")
     parser.add_argument("--target-modules", nargs="+")
+    parser.add_argument(
+        "--exclude-modules",
+        nargs="+",
+        help=(
+            "Module names PEFT leaves without LoRA; a single value is a full-name regex (Gemma 4's "
+            "vision/audio towers). Defaults to the model profile."
+        ),
+    )
     parser.add_argument("--max-length", type=int, default=10240)
     parser.add_argument(
         "--assistant-loss-mask",
@@ -102,10 +99,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--chat-rendering",
         choices=CHAT_RENDERING_CHOICES,
-        default=DEFAULT_CHAT_RENDERING,
+        default=None,
         help=(
-            "trl_qwen3_5_training (default; the paper model) uses TRL 1.9.0's Qwen3.5 training "
-            "template and direct final-completion mask. legacy_prefix_delta reproduces pre-V13 SFT runs."
+            "Defaults to the model profile. trl_qwen3_5_training (qwen3_5_27b; the paper model) uses TRL "
+            "1.9.0's Qwen3.5 training template and direct final-completion mask. gemma4_native_thinking "
+            "(gemma4_31b) renders Gemma 4's generation prompt and native thought-channel completion. "
+            "legacy_prefix_delta reproduces pre-V13 SFT runs."
         ),
     )
     parser.add_argument("--num-train-epochs", type=float, default=1.0)
@@ -114,8 +113,8 @@ def parse_args() -> argparse.Namespace:
     # at learning rate 1e-5.
     parser.add_argument("--grad-accum", type=int, default=1)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
-    parser.add_argument("--lora-r", type=int, default=64)
-    parser.add_argument("--lora-alpha", type=int, default=128)
+    parser.add_argument("--lora-r", type=int, default=None, help="Defaults to the model profile (64 Qwen, 128 Gemma 4).")
+    parser.add_argument("--lora-alpha", type=int, default=None, help="Defaults to the model profile (128 Qwen, 256 Gemma 4).")
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument("--warmup-ratio", type=float, default=0.03)
     parser.add_argument("--weight-decay", type=float, default=0.0)
@@ -341,7 +340,8 @@ def build_training_args(args: argparse.Namespace) -> TrainingArguments:
         "run_name": args.run_name,
         "gradient_checkpointing": True,
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
-        "ddp_find_unused_parameters": False,
+        # Gemma 4 mirrors the SDF trainer's setting for that profile; Qwen keeps False.
+        "ddp_find_unused_parameters": is_gemma4_profile(args),
         "seed": args.seed,
     }
     if "evaluation_strategy" not in init_params and "eval_strategy" in init_params:
@@ -407,6 +407,9 @@ def train(args: argparse.Namespace) -> int:
                 "objective": f"chosen_trajectory_{args.assistant_loss_mask}_sft",
                 "assistant_loss_mask": args.assistant_loss_mask,
                 **chat_rendering_metadata(args),
+                "model_profile": args.model_profile,
+                "target_modules": args.target_modules,
+                "exclude_modules": args.exclude_modules,
                 "learning_rate": args.learning_rate,
                 "lora_r": args.lora_r,
                 "lora_alpha": args.lora_alpha,

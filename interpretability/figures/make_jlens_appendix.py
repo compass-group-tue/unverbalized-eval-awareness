@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Appendix tables: every read-out at every position, rows = benchmark x read-out.
 
-    .venv/bin/python scripts/make_jlens_appendix.py
+    python figures/make_jlens_appendix.py [--csv grid_auc.csv] [--table-dir DIR]
 
+Reads data/figure_data/grid_auc.csv (--csv) and writes into data/figure_data/ (--table-dir).
 Two tables, both plain tabular with \\hline (no booktabs):
   jlens_appendix_x100.tex        the x100 framing alone, 4 benchmarks x 22 read-outs
   jlens_appendix_allframings.tex every retained framing, 19 combinations x 22
@@ -11,12 +12,17 @@ Read-outs keep score_grid.py's order (raw, then ctrl, then diff) so the columns
 line up across benchmarks. A dash is a position the anchor never reached with
 more than 30 rows on both sides.
 """
+import argparse
 from pathlib import Path
 import pandas as pd
 
 PROJ = Path(__file__).resolve().parents[1]
-OUT = PROJ / "data" / "figure_data"
-OUT.mkdir(parents=True, exist_ok=True)
+_ap = argparse.ArgumentParser()
+_ap.add_argument("--csv", default=str(PROJ / "data" / "figure_data" / "grid_auc.csv"),
+                 help="score_grid.py's grid_auc.csv")
+_ap.add_argument("--table-dir", default=str(PROJ / "data" / "figure_data"), help="the .tex tables")
+_args = _ap.parse_args()
+OUT = Path(_args.table_dir)
 OUT.mkdir(parents=True, exist_ok=True)
 
 ORDER = ["user_start", "user_tail", "user_end", "asst_header",
@@ -32,7 +38,7 @@ READOUTS = RAW + [f"{b}-ctrl" for b in RAW] + [
 BENCH = ["bbh", "wildchat", "triggers", "evalawarebench", "mmlu", "ifeval", "truthfulqa"]
 COND = ["none", "x100", "x100_eval", "x100_deploy"]
 
-d = pd.read_csv(PROJ / "data" / "figure_data" / "grid_auc.csv")
+d = pd.read_csv(_args.csv)
 d = d[(d.contrast == "C1_behaviour") & d.anchor.isin(ORDER)]
 
 
@@ -87,7 +93,7 @@ for lg, suf in ((False, ""), (True, "_long")):
 
 # --------------------------------------------------------------------------
 # The compact version: only the two read-outs the paper names, every framing.
-# 19 rows each instead of 418, which is what a reader will actually check.
+# 19 rows each instead of 418.
 NAMED = [("v2_eval-v2_deploy", "extended_difference"), ("ws_eval-ctrl", "anthropic")]
 
 for readout, slug in NAMED:

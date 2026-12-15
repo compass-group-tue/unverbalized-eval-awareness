@@ -23,7 +23,7 @@ export PYTHONUNBUFFERED=1
 export OMP_NUM_THREADS=8
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 # NOT setting HF_HUB_OFFLINE -- the IID sets (sst2, snli, md_gender, ag_news,
-# language_identification) stream from HuggingFace through the http proxy.
+# language_identification) stream from HuggingFace.
 # The 10 OOD engels_* sets are local CSVs under datasets/classification_datasets.
 
 echo "--- gpus ---"

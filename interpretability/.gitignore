@@ -8,3 +8,8 @@ experiments/04_oracles/activation_oracles/
 __pycache__/
 *.pt
 *.safetensors
+.venv-vllm/
+.venv-inspect/
+# Generated prompt sets (built by the experiments/ scripts; see the README)
+configs/**/*.jsonl
+configs/*_rendered.json

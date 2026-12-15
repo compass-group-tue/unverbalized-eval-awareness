@@ -69,20 +69,59 @@ index 355020e..d4449af 100644
      model.add_adapter(dummy_config, adapter_name="default")
  
      for layer_percent in LAYER_PERCENTS:
+diff --git a/nl_probes/dataset_classes/latentqa_dataset.py b/nl_probes/dataset_classes/latentqa_dataset.py
+index 395d621..9532214 100644
+--- a/nl_probes/dataset_classes/latentqa_dataset.py
++++ b/nl_probes/dataset_classes/latentqa_dataset.py
+@@ -106,7 +106,10 @@ def create_latentqa_training_datapoint(
+ 
+     num_masked = masked_turn_count[datapoint.source]
+ 
+-    masked_turns = datapoint.read_prompt[:num_masked]
++    # Plain dicts, not pydantic Items: Gemma 4's chat template calls message.get(...),
++    # which Items lack (Qwen's template reads attributes, so both render the same).
++    read_prompt = [turn.model_dump() for turn in datapoint.read_prompt]
++    masked_turns = read_prompt[:num_masked]
+ 
+     if num_masked > 0:
+         masked_str = tokenizer.apply_chat_template(masked_turns, tokenize=False, enable_thinking=False)
+@@ -120,7 +123,7 @@ def create_latentqa_training_datapoint(
+         add_generation_prompt = True
+ 
+     full_read_str = tokenizer.apply_chat_template(
+-        datapoint.read_prompt, tokenize=False, add_generation_prompt=add_generation_prompt, enable_thinking=False
++        read_prompt, tokenize=False, add_generation_prompt=add_generation_prompt, enable_thinking=False
+     )
+ 
+     context_input_ids = tokenizer(full_read_str, return_tensors=None, add_special_tokens=False, padding=False)[
 diff --git a/nl_probes/sft.py b/nl_probes/sft.py
-index 2c012a1..a33903f 100644
+index 2c012a1..0e3d37b 100644
 --- a/nl_probes/sft.py
 +++ b/nl_probes/sft.py
-@@ -885,7 +885,7 @@ if __name__ == "__main__":
+@@ -225,6 +225,11 @@ def train_features_batch(
+         "input_ids": training_batch.input_ids,
+         "attention_mask": training_batch.attention_mask,
+     }
++    if "gemma-4" in cfg.model_name:
++        # Gemma4ForConditionalGeneration refuses to train without mm_token_type_ids
++        # (it builds bidirectional masks for image/audio tokens from it). All tokens
++        # here are text (type 0), which gives the plain causal mask used in eval.
++        tokenized_input["mm_token_type_ids"] = torch.zeros_like(training_batch.input_ids)
+ 
+     with add_hook(submodule, hook_fn):
+         loss = model(**tokenized_input, labels=training_batch.labels).loss
+@@ -885,7 +890,9 @@ if __name__ == "__main__":
          # "google/gemma-3-4b-it",
          # "google/gemma-3-12b-it",
          # "google/gemma-3-27b-it",
 -        "Qwen/Qwen3-4B",
-+        "Qwen/Qwen3.5-27B",
++        # AO_MODEL_NAME selects the oracle's base model; the default reproduces the
++        # paper's Qwen3.5-27B run. Gemma 4: AO_MODEL_NAME=google/gemma-4-31B-it.
++        os.environ.get("AO_MODEL_NAME", "Qwen/Qwen3.5-27B"),
      ]
  
      for model_name in models:
-@@ -893,8 +893,13 @@ if __name__ == "__main__":
+@@ -893,8 +900,13 @@ if __name__ == "__main__":
  
          model_name_str = model_name.split("/")[-1].replace(".", "_").replace(" ", "_")
  
@@ -98,7 +137,7 @@ index 2c012a1..a33903f 100644
          model_kwargs = {}
  
          if model_name == "Qwen/Qwen3-32B" or model_name == "meta-llama/Llama-3.3-70B-Instruct":
-@@ -918,7 +923,7 @@ if __name__ == "__main__":
+@@ -918,7 +930,7 @@ if __name__ == "__main__":
          layer_percents = [25, 50, 75]
          save_acts = False
  
@@ -133,8 +172,40 @@ index bc6ef20..1bc7dc3 100644
          attn_implementation="flash_attention_2",
          use_cache=False,
      )
+diff --git a/nl_probes/utils/activation_utils.py b/nl_probes/utils/activation_utils.py
+index da88d13..162b58f 100644
+--- a/nl_probes/utils/activation_utils.py
++++ b/nl_probes/utils/activation_utils.py
+@@ -123,6 +123,9 @@ def collect_activations_multiple_layers(
+ # These patterns target only the language model layers.
+ VLM_TEXT_ONLY_LORA_TARGETS = {
+     "gemma-3": r"model\.language_model\..*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)",
++    # Gemma4ForConditionalGeneration: text decoder at model.language_model, vision
++    # tower at model.vision_tower (whose layers also have q_proj etc.).
++    "gemma-4": r"model\.language_model\..*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)",
+ }
+ 
+ 
+@@ -141,6 +144,8 @@ def get_hf_submodule(model: AutoModelForCausalLM, layer: int, use_lora: bool = F
+     if use_lora:
+         if "pythia" in model_name:
+             raise ValueError("Need to determine how to get submodule for LoRA")
++        elif "gemma-4" in model_name:
++            return model.base_model.model.model.language_model.layers[layer]
+         elif "gemma-3" in model_name:
+             return model.base_model.language_model.layers[layer]
+         elif "gemma-2" in model_name or "mistral" in model_name or "Llama" in model_name or "Qwen" in model_name:
+@@ -150,6 +155,8 @@ def get_hf_submodule(model: AutoModelForCausalLM, layer: int, use_lora: bool = F
+ 
+     if "pythia" in model_name:
+         return model.gpt_neox.layers[layer]
++    elif "gemma-4" in model_name:
++        return model.model.language_model.layers[layer]
+     elif "gemma-3" in model_name:
+         return model.language_model.layers[layer]
+     elif "gemma-2" in model_name or "mistral" in model_name or "Llama" in model_name or "Qwen" in model_name:
 diff --git a/nl_probes/utils/common.py b/nl_probes/utils/common.py
-index 2bcfda9..3a17a75 100644
+index 2bcfda9..a46ade3 100644
 --- a/nl_probes/utils/common.py
 +++ b/nl_probes/utils/common.py
 @@ -4,6 +4,7 @@ import numpy as np
@@ -145,7 +216,7 @@ index 2bcfda9..3a17a75 100644
  
  
  def set_seed(seed: int) -> None:
-@@ -22,13 +23,20 @@ def load_model(
+@@ -22,13 +23,24 @@ def load_model(
  ) -> AutoModelForCausalLM:
      print("🧠 Loading model...")
  
@@ -154,7 +225,11 @@ index 2bcfda9..3a17a75 100644
 +    # Gemma prefers eager attention. Everything else wants FA2, but flash-attn is
 +    # not installed on this cluster (no prebuilt sm_100 wheels), so fall back to
 +    # sdpa when it is unavailable.
-+    if "gemma" in model_name.lower():
++    if "gemma-4" in model_name.lower():
++        # No attention-logit softcapping in Gemma 4 (the reason upstream forces
++        # eager for Gemma 2), and eager at 31B wastes memory.
++        attn = "sdpa"
++    elif "gemma" in model_name.lower():
 +        attn = "eager"
 +    elif importlib.util.find_spec("flash_attn") is not None:
 +        attn = "flash_attention_2"
@@ -170,7 +245,7 @@ index 2bcfda9..3a17a75 100644
      }
  
 diff --git a/nl_probes/utils/dataset_utils.py b/nl_probes/utils/dataset_utils.py
-index 6a63b9c..b357cde 100644
+index 6a63b9c..86a4935 100644
 --- a/nl_probes/utils/dataset_utils.py
 +++ b/nl_probes/utils/dataset_utils.py
 @@ -313,6 +313,7 @@ def create_training_datapoint(
@@ -181,7 +256,7 @@ index 6a63b9c..b357cde 100644
      )
      if not isinstance(input_prompt_ids, list):
          raise TypeError("Expected list of token ids from tokenizer")
-@@ -326,6 +327,7 @@ def create_training_datapoint(
+@@ -326,10 +327,34 @@ def create_training_datapoint(
          return_tensors=None,
          padding=False,
          enable_thinking=False,
@@ -189,6 +264,33 @@ index 6a63b9c..b357cde 100644
      )
      if not isinstance(full_prompt_ids, list):
          raise TypeError("Expected list of token ids from tokenizer")
+ 
++    if full_prompt_ids[: len(input_prompt_ids)] != input_prompt_ids:
++        # Gemma 4: with enable_thinking=False the generation prompt ends in an empty
++        # thought channel that the template drops from a finished assistant turn, so
++        # the finished render does not extend the prompt and masking len(prompt)
++        # tokens would mask the whole answer. Train on the sequence the oracle sees at
++        # inference: the generation prompt, then exactly what the template renders for
++        # the finished turn (the answer as the template renders it -- it may trim it --
++        # and its end-of-turn), as upstream does for every other model.
++        empty_thought = "<|channel>thought\n<channel|>"
++        prompt_text = tokenizer.apply_chat_template(
++            input_messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
++        )
++        full_text = tokenizer.apply_chat_template(
++            full_messages, tokenize=False, add_generation_prompt=False, enable_thinking=False
++        )
++        assert prompt_text.endswith(empty_thought), prompt_text[-80:]
++        turn_open = prompt_text[: -len(empty_thought)]
++        assert full_text.startswith(turn_open), (turn_open[-80:], full_text[:200])
++        full_prompt_ids = input_prompt_ids + tokenizer(
++            full_text[len(turn_open) :], add_special_tokens=False
++        )["input_ids"]
++    assert full_prompt_ids[: len(input_prompt_ids)] == input_prompt_ids
++
+     assistant_start_idx = len(input_prompt_ids)
+ 
+     labels = full_prompt_ids.copy()
 diff --git a/pyproject.toml b/pyproject.toml
 index ebb57ca..7bee8d5 100644
 --- a/pyproject.toml

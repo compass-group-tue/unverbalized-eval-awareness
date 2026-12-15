@@ -13,11 +13,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import httpx
-from openai import AzureOpenAI, OpenAI
+from openai import AzureOpenAI, BadRequestError, OpenAI
 
 
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# Waits before the second, third and fourth attempt of a failed request.
+REQUEST_RETRY_WAITS_S = (60, 300, 600)
+# Malformed requests fail identically on every attempt, so are not retried.
+NON_RETRYABLE_REQUEST_ERRORS = (BadRequestError,)
 
 
 def utc_now() -> str:
@@ -337,7 +340,9 @@ def validate_editor_output(
 
 class ChatClient:
     def __init__(self, args: argparse.Namespace):
-        timeout = httpx.Timeout(args.request_timeout_s)
+        # A plain number works with every openai release; openai 3.x rejects an
+        # httpx.Timeout object.
+        timeout = float(args.request_timeout_s)
         self.provider = args.provider
         self.args = args
         self.default_model = args.model
@@ -520,15 +525,39 @@ async def process_rows(
     client = ChatClient(args)
     sem = asyncio.Semaphore(args.num_threads)
 
+    async def _complete_with_retries(
+        messages: list[dict[str, str]],
+        judge_id: str,
+        retry_errors: list[str],
+    ) -> dict[str, Any]:
+        # The client's own quick retries cover brief blips; these waits ride out
+        # longer outages. The semaphore slot stays held while sleeping, so an
+        # outage pauses the run instead of turning every queued row into an error.
+        for wait_s in REQUEST_RETRY_WAITS_S:
+            try:
+                return await asyncio.to_thread(client.complete, messages)
+            except NON_RETRYABLE_REQUEST_ERRORS:
+                raise
+            except Exception as e:
+                retry_errors.append(f"{utc_now()} {type(e).__name__}: {str(e)[:300]}")
+                print(
+                    f"[retry] judge_id={judge_id} attempt={len(retry_errors)} "
+                    f"error={type(e).__name__}: {str(e)[:200]} sleeping={wait_s}s",
+                    flush=True,
+                )
+                await asyncio.sleep(wait_s)
+        return await asyncio.to_thread(client.complete, messages)
+
     async def _one(item: dict[str, Any]) -> dict[str, Any]:
         async with sem:
             started_monotonic = time.monotonic()
             started_at = utc_now()
             sample_payload = item["editor_input_sample"]
             messages = build_messages(system_prompt, sample_payload)
+            retry_errors: list[str] = []
 
             try:
-                response = await asyncio.to_thread(client.complete, messages)
+                response = await _complete_with_retries(messages, item["judge_id"], retry_errors)
                 raw_text = response["response_text"]
                 parsed = decode_first_json_object(raw_text)
                 dialogue_turns = sample_payload.get("dialogue_turns")
@@ -567,6 +596,7 @@ async def process_rows(
                     "edit_status": parsed.get("edit_status") if isinstance(parsed, dict) else None,
                     "flags_true": flags_true,
                     "error": None,
+                    "request_retry_errors": retry_errors,
                 }
             except Exception as e:
                 completed_at = utc_now()
@@ -593,6 +623,7 @@ async def process_rows(
                     "edit_status": None,
                     "flags_true": [],
                     "error": f"{type(e).__name__}: {e}",
+                    "request_retry_errors": retry_errors,
                 }
 
     tasks = [asyncio.create_task(_one(item)) for item in rows]

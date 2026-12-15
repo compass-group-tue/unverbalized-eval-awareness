@@ -1,0 +1,33 @@
+# Generic HTCondor job for every interpretability stage (00_setup to 06_transfer;
+# the Activation Oracle jobs run from their own checkout, see
+# experiments/04_oracles/overlay/cluster/). It runs one script through
+# cluster/run.sh. Set these on the command line:
+#   script  the script, relative to interpretability/
+#   args    its arguments; single-quote them so the shell leaves $(...) alone
+#   gpus    0 (default) or 1
+#   gpumem  least GPU memory in MB (default 79000, an 80 GB card; the Gemma
+#           lens fit and some Gemma jobs need 150000, a B200)
+#   mem     memory in MB (default 65536); cpus (default 8); disk (default 50G)
+#   name    log-file prefix (default job)
+# The README gives the command for every step. One job:
+#   condor_submit script=experiments/01_probes/fit_direction.py \
+#     args='--organism qwen --out-name dir02' gpus=1 name=dir02 \
+#     cluster/job.sub -queue 1
+# One job per value of a variable:
+#   condor_submit script=experiments/01_probes/collect_site_acts.py \
+#     args='--organism qwen --cell $(cell) --max-rows 2000' gpus=1 \
+#     cluster/job.sub -queue 'cell in (deployment__run_002__x100__wildchat, ...)'
+# Site-specific settings (accounting groups, node exclusions) go in -append.
+executable     = /bin/bash
+arguments      = "cluster/run.sh $(script) $(args)"
+initialdir     = $ENV(UEA_INTERP_ROOT)
+getenv         = UEA_*, AO_*, HF_HOME, HF_TOKEN
+error          = cluster/logs/$(name:job)_$(Cluster)_$(Process).err
+output         = cluster/logs/$(name:job)_$(Cluster)_$(Process).out
+log            = cluster/logs/$(name:job)_$(Cluster).log
+request_gpus   = $(gpus:0)
+requirements   = ($(gpus:0) == 0) || (TARGET.CUDAGlobalMemoryMb > $(gpumem:79000))
+request_cpus   = $(cpus:8)
+request_memory = $(mem:65536)
+request_disk   = $(disk:50G)
++BypassLXCfs   = "true"

@@ -120,11 +120,15 @@ class Steerer:
         self.layers = list(layers)
         self.coeff = float(coeff)
         self.tok = tokenizer
+        from uea_interp.common.chat_format import get_chat_format
+        self.chat_format = get_chat_format(tokenizer)
         self.steer_generation = steer_generation
         self.skip_first_sentence = skip_first_sentence
         self._mask = None            # bool [batch, seq] for the prefill pass
         self._done = None            # bool [batch], first sentence finished
         self._prompt_len = None
+        self._active_t = None
+        self._any_active = False
         self._handles: list = []
         self._vecs: dict[int, object] = {}
         self.n_steered_prefill = 0
@@ -143,10 +147,8 @@ class Steerer:
             while start < len(token_strings) and token_strings[start] == pad:
                 start += 1
         real = token_strings[start:]
-        sites = site_map(real)
-        specials = set(self.tok.all_special_tokens) | {
-            "<|im_start|>", "<|im_end|>", "<think>", "</think>", "assistant",
-            "system", "user"}
+        sites = site_map(real, self.chat_format)
+        specials = set(self.tok.all_special_tokens) | set(self.chat_format.scaffold_tokens)
         m = np.zeros(len(token_strings), dtype=bool)
         for i, (site, t) in enumerate(zip(sites, real)):
             m[start + i] = site == "user turn" and t not in specials
@@ -158,6 +160,8 @@ class Steerer:
         self._done = np.zeros(self._mask.shape[0], dtype=bool) \
             if self.skip_first_sentence else np.ones(self._mask.shape[0], dtype=bool)
         self._prompt_len = self._mask.shape[1]
+        self._active_t = None        # device copy of _done, refreshed by the tracker
+        self._any_active = bool(self._done.any())
         log.info("steering %s prompt positions per row (user turn only), batch %d",
                  self._mask.sum(axis=1).tolist(), self._mask.shape[0])
 
@@ -177,10 +181,16 @@ class Steerer:
                 if input_ids.shape[1] <= steerer._prompt_len:
                     return scores          # still the prompt; nothing generated yet
                 last = input_ids[:, -1].tolist()
+                changed = steerer._active_t is None
                 for r, tid in enumerate(last):
                     if r < len(steerer._done) and not steerer._done[r]:
                         if SENTENCE_END.search(steerer.tok.decode([int(tid)])):
                             steerer._done[r] = True
+                            changed = True
+                if changed:
+                    # one host->device copy per change, not one sync per layer per step
+                    steerer._active_t = steerer.torch.as_tensor(steerer._done, device=input_ids.device)
+                    steerer._any_active = bool(steerer._done.any())
                 return scores
 
         return _Tracker()
@@ -202,11 +212,14 @@ class Steerer:
             else:                                        # decode
                 if not self.steer_generation:
                     return None
-                active = self.torch.as_tensor(self._done, device=hidden.device)
-                if not bool(active.any()):
+                if not self._any_active:
                     return None
+                active = self._active_t
+                if active is None:
+                    active = self.torch.as_tensor(self._done, device=hidden.device)
+                active = active.to(hidden.device)
                 hidden[active, -1, :] = hidden[active, -1, :] + self.coeff * vec
-                self.n_steered_decode += int(active.sum().item())
+                self.n_steered_decode += int(self._done.sum())
             if args:
                 return (hidden,) + tuple(args[1:]), kwargs
             kwargs["hidden_states"] = hidden

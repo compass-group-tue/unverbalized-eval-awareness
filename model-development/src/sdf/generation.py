@@ -15,7 +15,6 @@ import random
 import re
 from pathlib import Path
 
-import httpx
 from openai import AzureOpenAI
 
 from .chat import Prompt, user_prompt
@@ -158,7 +157,7 @@ class AzureChatBatchClient:
             azure_endpoint=azure_endpoint,
             api_key=azure_api_key,
             api_version=azure_api_version,
-            timeout=httpx.Timeout(60 * 60 * 12)  # 12 hours
+            timeout=60.0 * 60 * 12,  # 12 hours; a plain number works with every openai release
         )
         self.deployment = deployment
         self.log_dir = log_dir

@@ -86,7 +86,16 @@ def load_lens(cfg: ExperimentConfig, *, path: str | Path | None = None):
 
     if path is not None:
         return jlens.JacobianLens.from_pretrained(str(path))
+    if cfg.lens.local_path:
+        if not Path(cfg.lens.local_path).is_file():
+            raise FileNotFoundError(f"lens.local_path {cfg.lens.local_path} does not exist")
+        log.info("loading lens from %s (config lens.local_path)", cfg.lens.local_path)
+        return jlens.JacobianLens.from_pretrained(str(cfg.lens.local_path))
 
+    if not (cfg.lens.repo_id and cfg.lens.filename):
+        raise ValueError(
+            f"no lens for organism '{cfg.organism_name}': set lens.local_path in "
+            f"configs/experiment.yaml (for Gemma: the UEA_GEMMA_LENS environment variable)")
     # hf_hub_download(local_dir=...) preserves the repo-relative path.
     local = cfg.artifacts_dir / "lens" / cfg.lens.filename
     if local.is_file():

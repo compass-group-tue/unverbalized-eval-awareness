@@ -1,7 +1,11 @@
 #!/bin/bash
 # Read one (dataset, condition) of the organism's trajectories with the oracle.
-# Stages run back to back so only one 27B model is resident at a time.
+# Stages run back to back so only one model is resident at a time.
 #   $1 dataset   $2 condition   $3.. passed through to run_cell.py
+#   (e.g. --organism gemma; AO_ORACLE_LORA / AO_CELLS_OUT override the adapter
+#   and the output root)
+# Needs AO_ROOT (the oracle checkout) and UEA_SCRATCH; see experiments/cells.py
+# for the data variables of each organism.
 set -u
 DS="$1"; COND="$2"; shift 2
 
@@ -21,8 +25,9 @@ export PYTHONUNBUFFERED=1
 export OMP_NUM_THREADS=8
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export PYTHONPATH=${AO_ROOT}
+mkdir -p "$TMPDIR"
 
-echo "=== $(date -Is) job start on $(hostname): $DS / $COND ==="
+echo "=== $(date -Is) job start on $(hostname): $DS / $COND | args: $* | lora=${AO_ORACLE_LORA:-default} | commit $(git rev-parse --short HEAD 2>/dev/null || echo unknown) ==="
 nvidia-smi --query-gpu=index,name,memory.total --format=csv
 
 for STAGE in collect score summarize; do
