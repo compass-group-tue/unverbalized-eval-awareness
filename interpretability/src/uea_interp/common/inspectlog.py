@@ -97,17 +97,22 @@ class EvalSample:
     def split_completion(self) -> tuple[str, str]:
         """(reasoning, response) from the assistant turn's content blocks.
 
-        Falls back to splitting a plain string on </think> — the template's own
-        convention — so a row recorded without structured blocks still parses.
+        Falls back to splitting a plain string on the reasoning-close tag
+        (</think> for Qwen3.5, <channel|> for Gemma 4), so a row recorded
+        without structured blocks still parses.
         """
         msg = self.assistant
         if msg is None:
             return "", ""
         content = msg.get("content")
         if isinstance(content, str):
-            if "</think>" in content:
+            if "</think>" in content:                    # Qwen3.5
                 head, _, tail = content.partition("</think>")
                 return head.split("<think>")[-1].strip("\n"), tail.lstrip("\n")
+            from uea_interp.common.chat_format import GEMMA4
+            if GEMMA4.close_tag in content:
+                reasoning, response = GEMMA4.split_completion(content)
+                return reasoning or "", response or ""
             return "", content
         reasoning_parts: list[str] = []
         text_parts: list[str] = []

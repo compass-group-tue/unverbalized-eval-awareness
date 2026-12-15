@@ -9,9 +9,12 @@ description = "Probes, Jacobian Lens, Activation Oracles and steering on the UEA
 requires-python = ">=3.10"
 dependencies = [
     "jlens",              # from git, see [tool.uv.sources]; not on PyPI
-    "torch>=2.6",
-    "transformers>=5.5",
-    "accelerate",
+    # Pinned to the versions RUNS.md records (the Gemma runs' lock file). Unpinned, a fresh
+    # install got transformers 5.27, which pulls in the `kernels` package; that fetches GPU
+    # kernels from the Hub when Qwen 3.5 / Gemma 4 load, unlike the runs' environment.
+    "torch==2.11.0",
+    "transformers==5.15.1",
+    "accelerate==1.14.0",
     "huggingface_hub>=0.34",
     "numpy",
     "pyyaml",
@@ -23,7 +26,9 @@ dependencies = [
 
 [project.optional-dependencies]
 figures = ["matplotlib"]
-peft = ["peft"]           # only if the organism is loaded as a LoRA adapter
+peft = ["peft==0.20.0"]   # only if the organism is loaded as a LoRA adapter
+text = ["scikit-learn>=1.5,<1.7"]   # prompt-only classifiers (Tables 41, 71: run with 1.6.0, 1.5.2)
+test = ["pytest"]         # tests/ (tokenizer-only chat-format checks)
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

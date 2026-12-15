@@ -1,4 +1,4 @@
-# /fast on the MPI cluster has no file locking, which HuggingFace's cache needs.
+# For a filesystem without file locking, which HuggingFace's cache needs.
 # Swapping in filelock's SoftFileLock is the documented workaround; it must
 # happen before huggingface_hub is imported.
 from __future__ import annotations

@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """J-Lens anchor profiles, x100 framing only.
 
-    python make_jlens_x100.py
+    python make_jlens_x100.py [--csv grid_auc.csv] [--out-dir DIR] [--table-dir DIR]
 
 Mirrors make_oracle_x100.py: the x100 system prompt alone, the four benchmarks
 that survive there, one row of panels, PDF at legible sizes with the legend
 split out. With one framing per benchmark every value is a single measured AUC,
 not a median over framings.
 
-Writes, into figures/out/:
+Reads data/figure_data/grid_auc.csv (--csv). Writes, into figures/out/ (--out-dir; the CSV and
+table files into data/figure_data/, --table-dir):
   jlens_auc_by_position_x100.{pdf,png}      four panels
   jlens_auc_by_position_x100_<bench>.pdf    one panel each
   jlens_auc_by_position_x100_legend.pdf     legend alone
   jlens_auc_by_position_x100.csv            the plotted values
   jlens_x100_table.{csv,tex}                the per-benchmark table
 """
+import argparse
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -24,10 +26,17 @@ import pandas as pd
 from matplotlib.lines import Line2D
 
 PROJ = Path(__file__).resolve().parents[1]
-GRID = PROJ / "data" / "figure_data" / "grid_auc.csv"
-OUT = Path(__file__).resolve().parents[1] / "figures" / "out"      # figures only, nothing else
+_ap = argparse.ArgumentParser()
+_ap.add_argument("--csv", default=str(PROJ / "data" / "figure_data" / "grid_auc.csv"),
+                 help="score_grid.py's grid_auc.csv")
+_ap.add_argument("--out-dir", default=str(PROJ / "figures" / "out"), help="figures")
+_ap.add_argument("--table-dir", default=str(PROJ / "data" / "figure_data"),
+                 help="the plotted values and the table")
+_args = _ap.parse_args()
+GRID = Path(_args.csv)
+OUT = Path(_args.out_dir)      # figures only, nothing else
 OUT.mkdir(parents=True, exist_ok=True)
-DATA = PROJ / "data" / "figure_data"     # the numbers behind them
+DATA = Path(_args.table_dir)     # the numbers behind them
 DATA.mkdir(parents=True, exist_ok=True)
 
 BG = "#ffffff"

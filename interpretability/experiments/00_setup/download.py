@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Download the Jacobian lens and model weights into artifacts/.
+"""Download the Jacobian lens and model weights for one organism.
 
-    python experiments/00_setup/download.py --what lens
-    python experiments/00_setup/download.py --what base
-    python experiments/00_setup/download.py --what all
+    python experiments/00_setup/download.py --what lens       # Qwen lens -> artifacts/lens
+    python experiments/00_setup/download.py --what base       # Qwen/Qwen3.5-27B
+    python experiments/00_setup/download.py --what all        # lens, base and organism
+    python experiments/00_setup/download.py --organism gemma --what base      # google/gemma-4-31B-it
+    python experiments/00_setup/download.py --organism gemma --what organism  # its Hub id in the config
 
-Sizes: lens 3.30 GB, Qwen/Qwen3.5-27B ~54 GB (11 safetensors shards).
-On the cluster, run this from a LOGIN node (execution nodes only have HTTP(S)
-via proxy and jobs are capped at one month) with HF_HOME on /fast.
+Weights go to the Hugging Face cache (HF_HOME). Sizes: Qwen lens 3.30 GB,
+Qwen/Qwen3.5-27B ~54 GB (11 safetensors shards), google/gemma-4-31B-it ~62 GB.
+A model whose local copy is configured (UEA_BASE_PATH, UEA_ORGANISM_PATH,
+UEA_GEMMA_BASE_PATH, UEA_GEMMA_ORGANISM_PATH) is skipped.
+
+The Gemma lens is not on the Hub: it is fitted with experiments/03_jlens
+(fit_lens.py, merge_lenses.py) and read from the file UEA_GEMMA_LENS names.
+
+Needs HTTP(S) access: run it on a login node or in a CPU job (README). Long
+transfers through a proxy are retried; snapshot_download resumes from the cache.
 """
 from __future__ import annotations
 
@@ -23,10 +32,20 @@ from uea_interp.common.softlock import install_if_requested  # noqa: E402
 
 install_if_requested()  # must precede huggingface_hub import
 
-from uea_interp.common.config import load_config  # noqa: E402
+from uea_interp.common.config import add_organism_arg, load_config  # noqa: E402
 
 
-def download_lens(cfg) -> Path:
+def download_lens(cfg) -> Path | None:
+    if not (cfg.lens.repo_id and cfg.lens.filename):
+        path = cfg.lens.local_path
+        if path and Path(path).is_file():
+            print(f"[lens] {cfg.organism_name}: using the local lens {path}")
+            return Path(path)
+        print(f"[lens] {cfg.organism_name}: no lens on the Hub. Fit it with "
+              f"experiments/03_jlens (fit_lens.py, merge_lenses.py) and point "
+              f"UEA_GEMMA_LENS at the merged file (now: {path or 'unset'})")
+        return None
+
     from huggingface_hub import hf_hub_download
 
     out_dir = cfg.artifacts_dir / "lens"
@@ -64,9 +83,8 @@ def download_model(spec, cache_dir: str | None, *, attempts: int = 4) -> None:
         return
 
     print(f"[{spec.name}] snapshot_download {spec.hf_id}")
-    # Execution nodes reach the hub only through the HTTP proxy, which drops
-    # long transfers often enough to matter over ~54 GB. snapshot_download
-    # resumes from the cache, so retrying is cheap.
+    # A proxy can drop long transfers often enough to matter over ~60 GB.
+    # snapshot_download resumes from the cache, so retrying is cheap.
     for attempt in range(1, attempts + 1):
         try:
             path = snapshot_download(
@@ -89,6 +107,7 @@ def download_model(spec, cache_dir: str | None, *, attempts: int = 4) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/experiment.yaml")
+    add_organism_arg(ap)
     ap.add_argument(
         "--what",
         default="all",
@@ -96,7 +115,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.organism)
+    print(f"[env] organism {cfg.organism_name}")
     # HF_HOME is the cache ROOT; huggingface_hub derives HF_HUB_CACHE from it.
     # Passing it as cache_dir= would nest an extra level, so leave cache_dir None
     # and let the env var do its job.
@@ -104,7 +124,7 @@ def main() -> int:
         print(f"[env] HF_HOME={os.environ['HF_HOME']}")
     else:
         print("[env] HF_HOME unset — using the default ~/.cache/huggingface. "
-              "On the cluster set HF_HOME=$UEA_SCRATCH/huggingface.")
+              "On a cluster set HF_HOME=$UEA_SCRATCH/huggingface.")
     print(f"[env] HF_XET_HIGH_PERFORMANCE="
           f"{os.environ.get('HF_XET_HIGH_PERFORMANCE', '0')}")
     if os.environ.get("https_proxy"):

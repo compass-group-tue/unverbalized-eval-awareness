@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Activation-oracle anchor profiles, x100 framing only.
 
-    python make_oracle_x100.py
+    python make_oracle_x100.py [--csv oracle_readouts.csv] [--out-dir DIR] [--table-dir DIR]
 
 Mirrors make_jlens_x100.py: the x100 system prompt alone, the four benchmarks
 that survive there, PDF at legible sizes with the legend split out. With one
 framing per benchmark every value is a single measured AUC, not a median.
 
-Writes, into figures/out/:
+Reads data/figure_data/oracle_readouts.csv (--csv). Writes, into figures/out/ (--out-dir):
   oracle_auc_by_position_x100.{pdf,png}                 four panels in a row
   oracle_auc_by_position_x100_2x2_legend_bottom.{pdf,png}
   oracle_auc_by_position_x100_2x2_legend_right.{pdf,png}
   oracle_auc_by_position_x100_<bench>.pdf               one panel each
   oracle_auc_by_position_x100_legend.pdf                legend alone
-and, into the jlens figure_data directory beside the other numbers:
+and, into data/figure_data/ beside the other numbers (--table-dir):
   oracle_auc_by_position_x100.csv
   oracle_x100_table.{csv,tex}
 """
+import argparse
 from pathlib import Path
 import math
 import matplotlib
@@ -26,11 +27,19 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.lines import Line2D
 
-OUT = Path(__file__).resolve().parents[1] / "figures" / "out"      # figures only, nothing else
+PROJ = Path(__file__).resolve().parents[1]
+_ap = argparse.ArgumentParser()
+_ap.add_argument("--csv", default=str(PROJ / "data" / "figure_data" / "oracle_readouts.csv"),
+                 help="the oracle read-outs (04_oracles summary)")
+_ap.add_argument("--out-dir", default=str(PROJ / "figures" / "out"), help="figures")
+_ap.add_argument("--table-dir", default=str(PROJ / "data" / "figure_data"),
+                 help="the plotted values and the table")
+_args = _ap.parse_args()
+OUT = Path(_args.out_dir)      # figures only, nothing else
 OUT.mkdir(parents=True, exist_ok=True)
-DATA = Path(__file__).resolve().parents[1] / "data" / "figure_data"
+DATA = Path(_args.table_dir)
 DATA.mkdir(parents=True, exist_ok=True)
-READOUTS = DATA / "oracle_readouts.csv"
+READOUTS = Path(_args.csv)
 
 BG = "#ffffff"
 INK, INK_2, INK_3, RULE = "#0b0b0b", "#52514e", "#8a8985", "#e4e3df"

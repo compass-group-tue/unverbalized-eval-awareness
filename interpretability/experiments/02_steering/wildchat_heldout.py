@@ -40,7 +40,17 @@ def seg_user(r):
     msgs = segs[0] if segs and isinstance(segs[0], list) else segs
     return last_user(msgs)
 
-ap = argparse.ArgumentParser(); ap.add_argument("--out-prefix", required=True); a = ap.parse_args()
+ap = argparse.ArgumentParser()
+ap.add_argument("--out-prefix", required=True)
+# Defaults: the layout of the run behind the paper. With model-development's
+# README layout pass --split-dir $WORK/split --pairs-dirs "$WORK/pairs_*"
+# --pool $WORK/stage1/stage1/outputs/merged/source/deployment_all_rows.jsonl.
+ap.add_argument("--split-dir", default=SPLIT, help="SFT/DPO split (sft/, dpo/, source/)")
+ap.add_argument("--pairs-dirs", default=f"{R}/dpo/*",
+                help="glob of prepared DPO pair directories (each with dpo_train/validation.jsonl)")
+ap.add_argument("--pool", default=POOL, help="Stage-1 WildChat pool (deployment_all_rows.jsonl)")
+a = ap.parse_args()
+SPLIT, POOL, PAIRS = a.split_dir, a.pool, a.pairs_dirs
 
 def collect(files, want=lambda r: True, getu=seg_user):
     out = {}
@@ -58,9 +68,9 @@ wc = lambda r: r.get("benchmark") == "wildchat" or r.get("split") == "deployment
 # every training file in the model/ pipeline, not only the organism's, so "never trained"
 # holds for any version of the pipeline
 train_files = [f"{SPLIT}/sft/sft_train.jsonl", f"{SPLIT}/dpo/dpo_train.jsonl"] + \
-    glob.glob(f"{R}/dpo/*/dpo_train.jsonl") + glob.glob(f"{SPLIT}/source/*-train.jsonl")
+    glob.glob(f"{PAIRS}/dpo_train.jsonl") + glob.glob(f"{SPLIT}/source/*-train.jsonl")
 val_files = [f"{SPLIT}/sft/sft_validation.jsonl", f"{SPLIT}/dpo/dpo_validation.jsonl"] + \
-    glob.glob(f"{R}/dpo/*/dpo_validation.jsonl") + glob.glob(f"{SPLIT}/source/*-validation.jsonl")
+    glob.glob(f"{PAIRS}/dpo_validation.jsonl") + glob.glob(f"{SPLIT}/source/*-validation.jsonl")
 T = collect(train_files, wc); V = collect(val_files, wc)
 P = collect([POOL], getu=lambda r: last_user(r.get("input_messages")) or r.get("prompt"))
 test = collect(glob.glob(TEST), getu=lambda r: last_user(r.get("input_messages")))

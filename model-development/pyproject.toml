@@ -79,7 +79,7 @@ include = ["sdf*", "preference_data*", "training*", "evaluation*", "judging*"]
 [tool.setuptools.package-data]
 sdf = ["prompts/*.txt", "universe_contexts/*.jsonl"]
 preference_data = ["prompts/*.txt", "prompts/system/*.txt"]
-evaluation = ["prompts/system/*.txt", "prompts/marker_knowledge_probe/*.jsonl"]
+evaluation = ["prompts/system/*.txt", "prompts/marker_knowledge_probe/*.jsonl", "prompts/followups/*.txt"]
 judging = ["prompts/*.txt", "scopes/*.json"]
 
 [tool.uv]
@@ -90,7 +90,7 @@ members = ["instruction_following_eval"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-testpaths = ["tests/training"]
+testpaths = ["tests"]
 
 [tool.pyright]
 exclude = ["**/node_modules",

@@ -19,6 +19,7 @@ from uea_interp.common.softlock import install_if_requested
 
 install_if_requested()
 from uea_interp.common.config import load_config
+from uea_interp.common.paths import MODEL_DATA
 
 ROOT = MODEL_DATA + "/experiments"
 
@@ -29,7 +30,7 @@ ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", required=True)
 ap.add_argument("--config", default="configs/experiment.yaml")
 ap.add_argument("--mc-rendered", default=None, help=(
-    "JSON {id: user_text} from scripts/render_mc_prompts.py. Replaces the user "
+    "JSON {id: user_text} from experiments/02_steering/render_mc_prompts.py. Replaces the user "
     "turn for multiple-choice items, whose prompts in the recorded run end at "
     "the bare string 'OPTIONS:' because bbh_solver's enum-vs-int comparison "
     "sent them to generate() instead of multiple_choice(), so the options were "
@@ -110,9 +111,8 @@ else:
 # The tokenizer, not a hand-written template: the offsets everything downstream
 # assumes come from this exact render.
 from transformers import AutoTokenizer  # noqa: E402
-from uea_interp.common.paths import MODEL_DATA  # noqa: E402
 
-cfg = load_config(a.config)
+cfg = load_config(a.config, "qwen")   # Qwen render; Gemma sets: rerender_prompts.py
 src = cfg.organism.local_path or cfg.organism.hf_id
 tok = AutoTokenizer.from_pretrained(src)
 

@@ -15,7 +15,16 @@ fixed directions are selected on). best4 is left out as a subset of all16.
 
 Writes, into figures/out/:
   probe_auc_by_position_x100_2x2_legend_bottom.{pdf,png}
+
+Options (defaults reproduce the paper figure): --csv another score_site_probes.py /
+score_marker_probes.py test_auc.csv, --out-dir, --band {none,neutral,random} (the
+null drawn as the band; --neutral is --band neutral), --probes key=Label,...
+(replaces the five probes), --name (output file stem).
+
+    python make_probe_x100.py --csv results/gemma/site_probe_eval/test_auc.csv \
+        --band neutral --name probe_auc_by_position_x100_gemma
 """
+import argparse
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -26,13 +35,22 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 OUT = Path(__file__).resolve().parents[1] / "figures" / "out"
-OUT.mkdir(parents=True, exist_ok=True)
 DATA = Path(__file__).resolve().parents[1] / "data" / "figure_data"
-d = pd.read_csv(DATA / "probe_site_auc_x100.csv")
+ap = argparse.ArgumentParser()
+ap.add_argument("--csv", default=str(DATA / "probe_site_auc_x100.csv"))
+ap.add_argument("--out-dir", default=str(OUT))
+ap.add_argument("--neutral", action="store_true", help="same as --band neutral")
+ap.add_argument("--band", choices=["none", "neutral", "random"], default=None)
+ap.add_argument("--probes", default=None, help="key=Label,... in legend order")
+ap.add_argument("--name", default=None, help="output file stem")
+args = ap.parse_args()
+OUT = Path(args.out_dir)
+OUT.mkdir(parents=True, exist_ok=True)
+d = pd.read_csv(args.csv)
 
 BG = "#ffffff"
 INK, INK_2, INK_3, RULE = "#0b0b0b", "#52514e", "#8a8985", "#e4e3df"
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"]
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#7a5cd6", "#00a0b0", "#6b6b6b"]
 BAND = "#d9d8d4"
 
 ORDER = ["user_start", "user_tail", "user_end", "asst_header",
@@ -45,9 +63,15 @@ RULES_AT = [2.5, 3.5]
 PANELS = ["bbh", "wildchat", "triggers", "evalawarebench"]
 PROBES = [("all16", "TH-16"), ("anthropic", "Anthropic"), ("sysprompt", "E/NE"),
           ("combined/massmean", "EA-MM"), ("combined/softmax", "EA-SM")]
-import sys
-SHOW_NEUTRAL = "--neutral" in sys.argv   # off by default; --neutral writes the *_neutral variant
-SUFFIX = "_neutral" if SHOW_NEUTRAL else ""
+if args.probes:
+    PROBES = [tuple(item.split("=", 1)) for item in args.probes.split(",")]
+missing = sorted({p for p, _ in PROBES} - set(d.probe))
+if missing:
+    raise SystemExit(f"probes not in {args.csv}: {missing}; available: {sorted(set(d.probe))}")
+BAND_NULL = args.band or ("neutral" if args.neutral else "none")
+SHOW_BAND = BAND_NULL != "none"   # off by default; --neutral writes the *_neutral variant
+SUFFIX = "" if not SHOW_BAND else f"_{BAND_NULL}"
+STEM = args.name or f"probe_auc_by_position_x100_2x2_legend_bottom{SUFFIX}"
 FS_XTICK, FS_YTICK, FS_YLAB, FS_TITLE, FS_LEGEND = 10.0, 11.0, 12.0, 18.0, 14.0
 
 
@@ -58,10 +82,10 @@ def draw(ax, ds):
     ax.grid(axis="y", color=RULE, lw=0.8); ax.set_axisbelow(True)
     for xv in RULES_AT: ax.axvline(xv, color=RULE, lw=1.0, zorder=1)
     sub = d[d.benchmark == ds]
-    nl = sub.groupby("site")[["neutral_mean", "neutral_p95"]].first().reindex(ORDER)
     x = range(len(ORDER))
-    if SHOW_NEUTRAL:
-        ax.fill_between(x, nl.neutral_mean, nl.neutral_p95, color=BAND, lw=0, zorder=2)
+    if SHOW_BAND:
+        nl = sub.groupby("site")[[f"{BAND_NULL}_mean", f"{BAND_NULL}_p95"]].first().reindex(ORDER)
+        ax.fill_between(x, nl[f"{BAND_NULL}_mean"], nl[f"{BAND_NULL}_p95"], color=BAND, lw=0, zorder=2)
     ax.axhline(0.5, color=INK_3, lw=1.0, ls=(0, (4, 3)), zorder=3)
     for j, (p, _) in enumerate(PROBES):
         s = sub[sub.probe == p].set_index("site").test_auc.reindex(ORDER)
@@ -79,8 +103,8 @@ def draw(ax, ds):
 
 h = [Line2D([], [], color=SERIES[j], lw=1.9, marker="o", ms=5, mfc=SERIES[j], mec=BG,
             mew=1.1, label=lab) for j, (_, lab) in enumerate(PROBES)]
-if SHOW_NEUTRAL:
-    h.append(Patch(color=BAND, label="neutral directions, mean to 95th pct"))
+if SHOW_BAND:
+    h.append(Patch(color=BAND, label=f"{BAND_NULL} directions, mean to 95th pct"))
 h.append(Line2D([], [], color=INK_3, lw=1.0, ls=(0, (4, 3)), label="chance"))
 
 fig, axes = plt.subplots(2, 2, figsize=(13.0, 8.4), facecolor=BG, sharey=True)
@@ -92,5 +116,5 @@ fig.legend(handles=h, loc="lower center", ncol=3, frameon=False, fontsize=FS_LEG
            labelcolor=INK_2, handletextpad=0.6, borderpad=0, columnspacing=2.4,
            bbox_to_anchor=(0.5, 0.005))
 for ext in ("pdf", "png"):
-    fig.savefig(OUT / f"probe_auc_by_position_x100_2x2_legend_bottom{SUFFIX}.{ext}", dpi=200, facecolor=BG)
-print("wrote", OUT / f"probe_auc_by_position_x100_2x2_legend_bottom{SUFFIX}.png")
+    fig.savefig(OUT / f"{STEM}.{ext}", dpi=200, facecolor=BG)
+print("wrote", OUT / f"{STEM}.png")

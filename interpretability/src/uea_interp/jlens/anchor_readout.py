@@ -118,8 +118,7 @@ def read_row(
     """One forward pass, then a per-layer lens readout at the anchors only.
 
     The `[n_layers, n_positions, vocab]` tensor is never materialised: each
-    layer is reduced to scalars and freed before the next, the same discipline
-    trace.py and buckets.py use.
+    layer is reduced to scalars and freed before the next.
 
     Mass is `exp(logsumexp(logits[:, ids]) - logsumexp(logits))` rather than
     softmax-then-sum. Identical in exact arithmetic, but it never builds an
@@ -177,10 +176,9 @@ def read_row(
     #
     # The obvious loop — pull each per-position vector to the host and average
     # the anchor's positions in numpy — costs a GPU->CPU sync per quantity per
-    # mode per layer: 63 x 2 x 8 = 1008 synchronisations for a single row, which
-    # is what made the readout cost 1.4 s/row and made that cost independent of
-    # sequence length. Everything now accumulates on the GPU and comes back in
-    # one transfer at the end.
+    # mode per layer: 63 x 2 x 8 = 1008 synchronisations for a single row.
+    # Everything accumulates on the GPU instead and comes back in one transfer
+    # at the end.
     #
     #   mean_op  [n_anchors, n_pos] — rows sum to 1 over the anchor's positions
     #   min_mask [n_anchors, n_pos] — True at the anchor's positions

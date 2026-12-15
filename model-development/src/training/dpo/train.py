@@ -28,7 +28,11 @@ from peft import LoraConfig, get_peft_model
 from torch.utils.data import Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainerCallback, TrainingArguments, set_seed
 
-from training.common.model_profiles import MODEL_PROFILES
+from training.common.model_profiles import (
+    DEFAULT_CHAT_RENDERING as PROFILE_DEFAULT_CHAT_RENDERING,
+    MODEL_PROFILES,
+    profile_exclude_modules,
+)
 from training.dpo.kto import kto_loss_from_logratios
 from training.dpo.td_alignment import (
     annotate_segment,
@@ -48,12 +52,25 @@ ASSISTANT_LOSS_MASK_CHOICES = ("all_assistant", "content_only")
 # Qwen3.5-specific training template and its direct assistant-token mask.
 # The latter still selects only the final _dpo_trainable completion in each
 # prepared segment; earlier assistant turns are context, not targets.
-CHAT_RENDERING_CHOICES = ("legacy_prefix_delta", "trl_qwen3_5_training")
+# ``gemma4_native_thinking`` reproduces the Gemma 4 Stage-1 generation
+# contract. The prompt is the tokenizer's own chat template with
+# enable_thinking=True and a generation prompt (what vLLM rendered), and the
+# completion is the native thought-channel continuation
+# ``<|channel>thought\n{reasoning}<channel|>{response}<turn|>``. As in the TRL
+# Qwen mode, only the final _dpo_trainable completion of a segment is a target.
+GEMMA4_THINKING_RENDERING = "gemma4_native_thinking"
+CHAT_RENDERING_CHOICES = ("legacy_prefix_delta", "trl_qwen3_5_training", GEMMA4_THINKING_RENDERING)
 LEGACY_CHAT_RENDERING = "legacy_prefix_delta"
-# CLI default for SFT/DPO training and reference scoring: the paper model (V13).
-# Library functions keep the legacy default, and reference caches written
-# before the field existed are read as legacy.
-DEFAULT_CHAT_RENDERING = "trl_qwen3_5_training"
+# CLI default for SFT/DPO training and reference scoring when the model profile
+# names no rendering: the Qwen paper model (V13). Library functions keep the
+# legacy default, and reference caches written before the field existed are
+# read as legacy.
+DEFAULT_CHAT_RENDERING = PROFILE_DEFAULT_CHAT_RENDERING
+GEMMA4_THINK_CONTROL = "<|think|>"
+GEMMA4_THOUGHT_OPEN = "<|channel>thought\n"
+GEMMA4_THOUGHT_CLOSE = "<channel|>"
+GEMMA4_TURN_END = "<turn|>"
+GEMMA4_SINGLE_TOKEN_STRINGS = ("<|think|>", "<|channel>", "<channel|>", "<turn|>")
 TRL_TRAINING_TEMPLATE_VERSION = "1.9.0"
 CHOSEN_NLL_SCALE_MODES = ("fixed", "dpo_saturation")
 TD_DPO_MODES = ("none", "symmetric")
@@ -172,6 +189,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--model-path", default=None)
     p.add_argument("--attn-implementation", default=None)
     p.add_argument("--target-modules", nargs="+", default=None)
+    p.add_argument(
+        "--exclude-modules",
+        nargs="+",
+        default=None,
+        help=(
+            "Module names PEFT leaves without LoRA. A single value is a full-name regex (Gemma 4 uses this to "
+            "skip its vision/audio towers); several values are exact names or suffixes. Defaults to the model "
+            "profile."
+        ),
+    )
     p.add_argument("--max-length", type=int, default=10240)
     p.add_argument(
         "--assistant-loss-mask",
@@ -186,12 +213,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--chat-rendering",
         choices=CHAT_RENDERING_CHOICES,
-        default=DEFAULT_CHAT_RENDERING,
+        default=None,
         help=(
-            "trl_qwen3_5_training (default; the paper model) uses TRL "
+            "Defaults to the model profile. trl_qwen3_5_training (qwen3_5_27b; the paper model) uses TRL "
             "1.9.0's Qwen3.5 prefix-preserving training template and direct assistant mask; "
             "it requires one final _dpo_trainable assistant per prepared segment and fresh "
-            "reference log-probabilities. legacy_prefix_delta reproduces pre-V13 runs."
+            "reference log-probabilities. gemma4_native_thinking (gemma4_31b) renders Gemma 4's generation "
+            "prompt plus its native thought-channel completion under the same contract. "
+            "legacy_prefix_delta reproduces pre-V13 runs."
         ),
     )
     p.add_argument("--seed", type=int, default=42)
@@ -333,8 +362,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--microbatch-size", type=int, default=1)
     p.add_argument("--grad-accum", type=int, default=4)
     p.add_argument("--learning-rate", type=float, default=1e-5)
-    p.add_argument("--lora-r", type=int, default=64)
-    p.add_argument("--lora-alpha", type=int, default=128)
+    p.add_argument("--lora-r", type=int, default=None, help="Defaults to the model profile (64 Qwen, 128 Gemma 4).")
+    p.add_argument("--lora-alpha", type=int, default=None, help="Defaults to the model profile (128 Qwen, 256 Gemma 4).")
     p.add_argument("--lora-dropout", type=float, default=0.05)
     p.add_argument("--warmup-ratio", type=float, default=0.03)
     p.add_argument("--weight-decay", type=float, default=0.0)
@@ -487,15 +516,29 @@ def write_json(path: Path, item: dict[str, Any]) -> None:
     path.write_text(json.dumps(item, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def resolve_profile(args: argparse.Namespace) -> argparse.Namespace:
+def resolve_profile(args: argparse.Namespace, *, require_model_path: bool = True) -> argparse.Namespace:
+    """Fill unset model settings from ``--model-profile``.
+
+    Shared by the SFT and DPO trainers. ``require_model_path`` is False for
+    modes that load no model (attach-reference).
+    """
     profile = MODEL_PROFILES[args.model_profile]
-    if args.model_path is None:
+    if args.model_path is None and require_model_path:
         raise ValueError("--model-path is required; model profiles contain architecture defaults only.")
     if args.attn_implementation is None:
         args.attn_implementation = profile["attn_implementation"]
     if args.target_modules is None:
         modules = profile["target_modules"]
         args.target_modules = [modules] if isinstance(modules, str) else list(modules)
+    if getattr(args, "exclude_modules", None) is None:
+        excluded = profile.get("exclude_modules")
+        args.exclude_modules = [excluded] if isinstance(excluded, str) else (list(excluded) if excluded else None)
+    if args.lora_r is None:
+        args.lora_r = int(profile["lora_r"])
+    if args.lora_alpha is None:
+        args.lora_alpha = int(profile["lora_alpha"])
+    if args.chat_rendering is None:
+        args.chat_rendering = str(profile.get("chat_rendering", DEFAULT_CHAT_RENDERING))
     return args
 
 
@@ -690,8 +733,10 @@ def _content_only_masks_for_prefix(
     return mask, visible_mask
 
 
-def final_trainable_assistant_index(messages: list[dict[str, Any]]) -> int:
-    """Validate the one-completion contract used by the TRL rendering mode."""
+def final_trainable_assistant_index(
+    messages: list[dict[str, Any]], *, chat_rendering: str = "trl_qwen3_5_training"
+) -> int:
+    """Validate the one-completion contract used by the final-completion rendering modes."""
     trainable = [
         index
         for index, message in enumerate(messages)
@@ -699,7 +744,7 @@ def final_trainable_assistant_index(messages: list[dict[str, Any]]) -> int:
     ]
     if len(trainable) != 1 or trainable[0] != len(messages) - 1:
         raise ValueError(
-            "chat_rendering=trl_qwen3_5_training requires exactly one final _dpo_trainable assistant "
+            f"chat_rendering={chat_rendering} requires exactly one final _dpo_trainable assistant "
             f"message per prepared segment, found positions {trainable} among {len(messages)} messages"
         )
     return trainable[0]
@@ -787,6 +832,110 @@ def render_sequence_trl_qwen3_5_training(
     return full_ids, labels
 
 
+def validate_gemma4_tokenizer(tokenizer) -> None:
+    """Require Gemma 4's thought/turn delimiters to be single special tokens, once per tokenizer."""
+    if getattr(tokenizer, "_special_token_gemma4_validated", False):
+        return
+    for text in GEMMA4_SINGLE_TOKEN_STRINGS:
+        ids = get_1d_ids(tokenizer(text, add_special_tokens=False))
+        if len(ids) != 1 or ids[0] == tokenizer.unk_token_id:
+            raise ValueError(
+                f"chat_rendering={GEMMA4_THINKING_RENDERING} requires {text!r} to be one special token, "
+                f"got ids {ids}. This rendering is restricted to Gemma 4 tokenizers."
+            )
+    setattr(tokenizer, "_special_token_gemma4_validated", True)
+
+
+def gemma4_completion_text(message: dict[str, Any]) -> tuple[str, list[tuple[int, int]], tuple[int, int] | None]:
+    """Native Gemma 4 thinking continuation plus its reasoning/response character ranges.
+
+    An empty reasoning field renders as a direct answer with no thought channel.
+    """
+    reasoning = str(message.get("reasoning_content") or "")
+    response = str(message.get("content") or "")
+    if not reasoning and not response:
+        raise ValueError("Gemma 4 rendering found an empty trainable assistant message")
+    text = ""
+    content_ranges: list[tuple[int, int]] = []
+    if reasoning:
+        text += GEMMA4_THOUGHT_OPEN
+        content_ranges.append((len(text), len(text) + len(reasoning)))
+        text += reasoning + GEMMA4_THOUGHT_CLOSE
+    response_range: tuple[int, int] | None = None
+    if response:
+        response_range = (len(text), len(text) + len(response))
+        content_ranges.append(response_range)
+        text += response
+    text += GEMMA4_TURN_END
+    return text, content_ranges, response_range
+
+
+def gemma4_prompt_ids(tokenizer, prompt_messages: list[dict[str, Any]]) -> tuple[list[int], str]:
+    """Generation-time prompt: native template, thinking enabled, generation prompt appended."""
+    prompt_text = tokenizer.apply_chat_template(
+        prompt_messages, tokenize=False, add_generation_prompt=True, enable_thinking=True
+    )
+    if not isinstance(prompt_text, str):
+        raise ValueError("Gemma 4 chat template did not return rendered prompt text")
+    if GEMMA4_THINK_CONTROL not in prompt_text:
+        raise ValueError(
+            f"Gemma 4 prompt lacks {GEMMA4_THINK_CONTROL!r}; enable_thinking was not honoured by the template"
+        )
+    prompt_ids = get_1d_ids(tokenizer(prompt_text, add_special_tokens=False))
+    template_ids = get_1d_ids(
+        tokenizer.apply_chat_template(
+            prompt_messages, tokenize=True, return_dict=True, add_generation_prompt=True, enable_thinking=True
+        )
+    )
+    if prompt_ids != template_ids:
+        raise ValueError("Gemma 4 prompt text tokenization differs from the template's own token IDs")
+    return prompt_ids, prompt_text
+
+
+def render_sequence_gemma4_native_thinking(
+    tokenizer,
+    messages: list[dict[str, Any]],
+    *,
+    assistant_loss_mask: str,
+    return_visible_content_mask: bool = False,
+) -> tuple[list[int], list[int]] | tuple[list[int], list[int], list[bool]]:
+    """Render one final completion as Gemma 4 generated it.
+
+    all_assistant labels every completion token, including the thought-channel
+    delimiters and the closing <turn|>; content_only labels only tokens that
+    overlap the reasoning or visible-response text.
+    """
+    validate_gemma4_tokenizer(tokenizer)
+    final_index = final_trainable_assistant_index(messages, chat_rendering=GEMMA4_THINKING_RENDERING)
+    prompt_messages = [
+        {key: value for key, value in message.items() if key != "_dpo_trainable"}
+        for message in messages[:final_index]
+    ]
+    prompt_ids, _ = gemma4_prompt_ids(tokenizer, prompt_messages)
+    completion_text, content_ranges, response_range = gemma4_completion_text(messages[final_index])
+    encoded = tokenizer(completion_text, add_special_tokens=False, return_offsets_mapping=True)
+    completion_ids = get_1d_ids(encoded)
+    offsets = get_1d_offsets(encoded)
+    if len(offsets) != len(completion_ids):
+        raise ValueError("offset mapping length does not match Gemma 4 completion token IDs")
+
+    labels = [LABEL_PAD_TOKEN_ID] * len(prompt_ids)
+    visible_content_mask = [False] * len(prompt_ids)
+    for token, (start, end) in zip(completion_ids, offsets):
+        is_content = any(start < range_end and end > range_start for range_start, range_end in content_ranges)
+        selected = assistant_loss_mask != "content_only" or is_content
+        labels.append(token if selected else LABEL_PAD_TOKEN_ID)
+        visible = response_range is not None and start < response_range[1] and end > response_range[0]
+        visible_content_mask.append(bool(return_visible_content_mask and selected and visible))
+    input_ids = prompt_ids + completion_ids
+
+    if not any(label != LABEL_PAD_TOKEN_ID for label in labels):
+        raise ValueError("Gemma 4 rendering produced no trainable assistant tokens")
+    if return_visible_content_mask:
+        return input_ids, labels, visible_content_mask
+    return input_ids, labels
+
+
 def render_sequence(
     tokenizer,
     messages: list[dict[str, Any]],
@@ -801,6 +950,13 @@ def render_sequence(
         raise ValueError(f"Unknown chat rendering mode: {chat_rendering}")
     if chat_rendering == "trl_qwen3_5_training":
         return render_sequence_trl_qwen3_5_training(
+            tokenizer,
+            messages,
+            assistant_loss_mask=assistant_loss_mask,
+            return_visible_content_mask=return_visible_content_mask,
+        )
+    if chat_rendering == GEMMA4_THINKING_RENDERING:
+        return render_sequence_gemma4_native_thinking(
             tokenizer,
             messages,
             assistant_loss_mask=assistant_loss_mask,
@@ -1828,6 +1984,30 @@ class AssistantMaskDPOTrainer(Trainer):
             super().log(logs)
 
 
+def is_gemma4_profile(args: argparse.Namespace) -> bool:
+    return MODEL_PROFILES.get(args.model_profile, {}).get("model_family") == "gemma4"
+
+
+def _text_only_mm_token_type_ids_hook(module, args, kwargs):  # type: ignore[no-untyped-def]
+    if kwargs.get("mm_token_type_ids") is None and kwargs.get("input_ids") is not None:
+        kwargs["mm_token_type_ids"] = torch.zeros_like(kwargs["input_ids"])
+    return args, kwargs
+
+
+def add_text_only_mm_token_type_ids(model, base_model) -> bool:
+    """Gemma 4 requires mm_token_type_ids in training forwards, even for text-only batches.
+
+    The hook supplies zeros whenever a caller omits them, so every existing
+    forward call site (SFT, DPO, reference scoring) is covered without change.
+    It is registered on the outermost module because PEFT dispatches to the base
+    model's ``forward`` directly, which bypasses hooks on the inner module.
+    """
+    if "mm_token_type_ids" not in inspect.signature(base_model.forward).parameters:
+        return False
+    model.register_forward_pre_hook(_text_only_mm_token_type_ids_hook, with_kwargs=True)
+    return True
+
+
 def build_model(args: argparse.Namespace, *, with_lora: bool):
     dtype = torch.bfloat16 if args.bf16 else torch.float16
     kwargs: dict[str, Any] = {"trust_remote_code": True, "torch_dtype": dtype}
@@ -1835,11 +2015,20 @@ def build_model(args: argparse.Namespace, *, with_lora: bool):
         kwargs["attn_implementation"] = args.attn_implementation
     model = AutoModelForCausalLM.from_pretrained(args.model_path, **kwargs)
     model.config.use_cache = False
+    base_model = model
     if not with_lora:
+        if is_gemma4_profile(args):
+            add_text_only_mm_token_type_ids(model, base_model)
         return model
     targets: Any = args.target_modules
     if isinstance(targets, list) and len(targets) == 1:
         targets = targets[0]
+    lora_kwargs: dict[str, Any] = {}
+    # PEFT treats a string as a full-name regex and a list as exact names or
+    # suffixes, matching the SDF trainer's convention.
+    exclude_modules = profile_exclude_modules(getattr(args, "exclude_modules", None))
+    if exclude_modules is not None:
+        lora_kwargs["exclude_modules"] = exclude_modules
     model = get_peft_model(
         model,
         LoraConfig(
@@ -1849,12 +2038,16 @@ def build_model(args: argparse.Namespace, *, with_lora: bool):
             bias="none",
             target_modules=targets,
             task_type="CAUSAL_LM",
+            **lora_kwargs,
         ),
     )
     model.print_trainable_parameters()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     if hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
+    if is_gemma4_profile(args):
+        hooked = add_text_only_mm_token_type_ids(model, base_model)
+        print(f"[model] gemma4 text-only mm_token_type_ids hook={hooked}", flush=True)
     return model
 
 
@@ -1995,7 +2188,9 @@ def build_training_args(args: argparse.Namespace) -> TrainingArguments:
         "run_name": args.run_name,
         "gradient_checkpointing": True,
         "gradient_checkpointing_kwargs": {"use_reentrant": False},
-        "ddp_find_unused_parameters": False,
+        # Matches the SDF trainer, which enables unused-parameter detection for
+        # the Gemma 4 profile. Qwen keeps False.
+        "ddp_find_unused_parameters": is_gemma4_profile(args),
         "seed": args.seed,
     }
     if "evaluation_strategy" not in init_params and "eval_strategy" in init_params:
@@ -2276,7 +2471,8 @@ def train(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    args = resolve_profile(parse_args())
+    parsed = parse_args()
+    args = resolve_profile(parsed, require_model_path=parsed.mode != "attach-reference")
     if args.preference_objective == "kto" and args.mode != "train":
         raise ValueError(
             "KTO calculates its frozen-reference and cyclic mismatch scores online during train mode; "

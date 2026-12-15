@@ -25,6 +25,7 @@ from preference_data.inspect_output import (
 )
 from preference_data.run_inspect import (
     PreparedInputRow,
+    add_gemma_reasoning_eos_guard_arguments,
     apply_dataset_message_overrides,
     apply_reasoning_control,
     apply_system_overlay,
@@ -92,6 +93,7 @@ def parse_args() -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+    add_gemma_reasoning_eos_guard_arguments(p)
     p.add_argument(
         "--save-input-messages",
         action=argparse.BooleanOptionalAction,

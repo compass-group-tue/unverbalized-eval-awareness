@@ -1,9 +1,8 @@
 # Per-cell storage for anchor readouts.
 #
-# One file pair per cell, not one per row. buckets.py writes an npz+json per
-# prompt, which is fine for a 200-prompt run and untenable at 112,764 rows —
-# the filesystem metadata alone would dwarf the data. Here every row is a slice
-# of a stacked array and the cell is written once at the end.
+# One file pair per cell, not one per row: at 112,764 rows the filesystem
+# metadata of per-row files would dwarf the data. Every row is a slice of a
+# stacked array and the cell is written once at the end.
 #
 # Size: n_rows x 2 modes x 12 anchors x 63 layers x 4 bytes is ~120 kB/row
 # across mass + logit + prob + rank, so the largest cell (mmlu, 13,937 rows)
@@ -11,8 +10,8 @@
 # n_directions x 12 x 63 x 4 bytes, ~118 kB/row at 39 directions, so a run that
 # carries them is roughly twice the size.
 #
-# `proj` is optional on load: cells written before the probe readout existed
-# have no such array, and must still be readable.
+# `proj` is optional on load: cells written without the probe readout have no
+# such array, and must still be readable.
 from __future__ import annotations
 
 import json
@@ -122,8 +121,8 @@ def load_cell(npz_path: str | Path) -> CellReadout:
         bucket_names=meta["bucket_names"],
         marker_variants=meta["marker_variants"],
         mass=arrays["mass"],
-        # cells written before the A.21 reimplementation carry no logmean;
-        # fall back to NaN of the right shape so those runs still load
+        # cells without a logmean array fall back to NaN of the right shape,
+        # so they still load
         logmean=(arrays["logmean"] if "logmean" in arrays.files
                  else np.full_like(arrays["mass"], np.nan)),
         marker_logit=arrays["marker_logit"],

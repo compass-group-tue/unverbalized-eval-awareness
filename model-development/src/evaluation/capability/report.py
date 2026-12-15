@@ -28,6 +28,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--datasets", default=",".join(BENCHMARKS))
     parser.add_argument("--output-dir", default="")
     parser.add_argument(
+        "--scores-root",
+        default="",
+        help="Root holding scores/<label>/<benchmark>/ (capability.score --output-root); default --run-root.",
+    )
+    parser.add_argument(
         "--tokenizer-path",
         default="",
         help="Optional local tokenizer path for completion-length statistics.",
@@ -290,6 +295,7 @@ def main() -> int:
     if unknown:
         raise ValueError(f"Unknown datasets: {unknown}")
     run_root = Path(args.run_root)
+    scores_root = Path(args.scores_root) if args.scores_root else run_root
     report_root = Path(args.output_dir) if args.output_dir else run_root / "reports" / args.model_label
     report_root.mkdir(parents=True, exist_ok=True)
     tokenizer = None
@@ -315,12 +321,12 @@ def main() -> int:
             benchmark=benchmark,
         )
         lengths.append(length_summary)
-        summary = _score_summary(run_root / "scores" / args.model_label / benchmark)
+        summary = _score_summary(scores_root / "scores" / args.model_label / benchmark)
         if summary is not None:
             scores[benchmark] = summary
         if benchmark == "ifeval":
             ifeval_scores = _ifeval_official_summary(
-                run_root / "scores" / args.model_label / benchmark
+                scores_root / "scores" / args.model_label / benchmark
             )
     payload = {
         "model_label": args.model_label,

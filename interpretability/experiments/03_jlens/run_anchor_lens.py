@@ -6,13 +6,18 @@ unit an HTCondor job gets, so a failure costs one cell and `--only-missing`
 picks up exactly what is missing.
 
     # what would run, and how big
-    python experiments/03_jlens/run_anchor_lens.py --list-cells
+    python experiments/03_jlens/run_anchor_lens.py --organism qwen --list-cells
 
-    # one cell
-    python experiments/03_jlens/run_anchor_lens.py --cell deployment__run_002__x100_eval__wildchat
+    # one cell (the paper's run: --run-name ws02 --max-rows 2000)
+    python experiments/03_jlens/run_anchor_lens.py --organism qwen --run-name ws02 \
+        --max-rows 2000 --cell deployment__run_002__x100_eval__wildchat
 
     # smoke: 50 rows from four cells, one per condition
     python experiments/03_jlens/run_anchor_lens.py --cell <key> --limit 50 --run-name smoke
+
+`--organism qwen|gemma` picks the config block (model, lens, chat format) and the
+cell registry (configs/experiments.yaml, configs/experiments_gemma.yaml); the
+cells are written to the registry's `output_root` (results/, results/gemma/).
 
 Two readouts come out of the same forward pass, per (anchor, layer), under both
 the Jacobian lens and a plain logit-lens baseline:
@@ -43,7 +48,8 @@ install_if_requested()
 from uea_interp.jlens.anchor_readout import MODES, read_row  # noqa: E402
 from uea_interp.common.anchor_store import CellReadout, is_complete, save_cell  # noqa: E402
 from uea_interp.common.anchors import build_anchors, marker_locator_ids  # noqa: E402
-from uea_interp.common.config import load_config  # noqa: E402
+from uea_interp.common.chat_format import get_chat_format  # noqa: E402
+from uea_interp.common.config import add_organism_arg, load_config  # noqa: E402
 from uea_interp.common.experiments import load_experiments  # noqa: E402
 from uea_interp.jlens.lexicons import (  # noqa: E402
     BUCKET_SETS, EXACT_BUCKET_SETS, WS_CONTROL_WORDS, WS_EVAL_WORDS,
@@ -57,9 +63,8 @@ def resolve_marker_ids(tokenizer, variants: list[str]) -> tuple[list[int], list[
     """Marker token ids, resolved by string against THIS tokenizer.
 
     Never hard-coded. The organism shares the base vocabulary here (§ = 17317,
-    ' §' = 16137), but resolving by string is what makes the code survive a
-    tokenizer change nobody mentioned, and it fails loudly if a variant is not
-    a single token.
+    ' §' = 16137), but resolving by string keeps the code correct if the
+    tokenizer changes, and it fails loudly if a variant is not a single token.
     """
     ids: list[int] = []
     kept: list[str] = []
@@ -167,8 +172,7 @@ def pin_lens(lens, model, *, enabled: bool = True) -> None:
 
     `JacobianLens.load` uses `map_location="cpu"` and `transport` does
     `J_bar.to(residual.device)` on every call. Left alone that copies
-    63 x 5120 x 5120 fp32 = 6.6 GB across PCIe *per row*, which dominated the
-    smoke run at ~2 s/row.
+    63 x 5120 x 5120 fp32 = 6.6 GB across PCIe *per row* (~2 s/row).
 
     6.6 GB on top of 54 GB of bf16 weights fits an 80 GB card. If it does not,
     fall back to CPU-resident Jacobians rather than dying: the run is then slow
@@ -201,8 +205,10 @@ def pin_lens(lens, model, *, enabled: bool = True) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    add_organism_arg(ap)
     ap.add_argument("--config", default="configs/experiment.yaml")
-    ap.add_argument("--experiments", default="configs/experiments.yaml")
+    ap.add_argument("--experiments", default=None,
+                    help="cell registry (default: the organism's, from the config)")
     ap.add_argument("--cell", default=None, help="cell key; see --list-cells")
     ap.add_argument("--run-name", default="anchors01")
     ap.add_argument("--limit", type=int, default=None, help="first N rows (smoke runs)")
@@ -237,7 +243,8 @@ def main() -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
 
-    index = load_experiments(args.experiments)
+    cfg = load_config(args.config, organism=args.organism)
+    index = load_experiments(args.experiments or cfg.experiments_file)
 
     if args.list_cells:
         total = 0
@@ -253,7 +260,6 @@ def main() -> int:
     if not args.cell:
         ap.error("--cell is required unless --list-cells is given")
 
-    cfg = load_config(args.config)
     out_dir = Path(index.cfg["output_root"]) / args.run_name
     cell = index.cell(args.cell)
 
@@ -275,11 +281,14 @@ def main() -> int:
     require_gpu("startup")
     spec = getattr(cfg, args.model)
     log.info("loading %s from %s", args.model, spec.source)
-    model = load_model(spec, cache_dir=str(cfg.artifacts_dir / "hf"))
+    model = load_model(spec)  # weights from HF_HOME, where 00_setup/download.py puts them
     assert_model_on_gpu(model)
     lens = load_lens(cfg, path=args.lens_path)
     assert_lens_matches(lens, model, model_name=args.model)
     pin_lens(lens, model, enabled=not args.lens_on_cpu)
+    # The config's chat format, checked against what the tokenizer renders.
+    fmt = get_chat_format(model.tokenizer, cfg.chat_format)
+    log.info("organism %s, chat format %s", cfg.organism_name, fmt.name)
 
     locator_ids_early = marker_locator_ids(
         model.tokenizer, index.cfg["marker"]["string"])
@@ -302,7 +311,7 @@ def main() -> int:
     if args.model != "organism":
         # The whole base-vs-organism comparison rests on the two tokenizers
         # agreeing, so the (layer, position) grids line up 1:1. Check it against
-        # the organism run rather than trusting the config comment.
+        # the organism run.
         ref = (Path(index.cfg["output_root"]) / args.compare_run
                / f"anchors__{cell.key}.json")
         if ref.is_file():
@@ -390,6 +399,7 @@ def main() -> int:
                 resp_fractions=anchor_cfg.get("resp_fractions", []),
                 resp_offsets=anchor_cfg.get("resp_offsets", []),
                 max_seq_len=readout_cfg["max_seq_len"],
+                chat_format=fmt,
             )
             if anchor_set.truncated:
                 # Dropped, not truncated: every anchor past the cut would land
@@ -469,7 +479,10 @@ def main() -> int:
             "model": args.model,
             "model_source": spec.source,
             "organism": cfg.organism.source,
-            "lens": f"{cfg.lens.repo_id}/{cfg.lens.filename}",
+            "organism_name": cfg.organism_name,
+            "chat_format": fmt.name,
+            "lens": (args.lens_path or cfg.lens.local_path
+                     or f"{cfg.lens.repo_id}/{cfg.lens.filename}"),
             "lens_mode": cfg.lens_mode,
             "bucket_set": "v2+min+min2+min3+ws+marker_all",
             "ws_eval_words": WS_EVAL_WORDS,

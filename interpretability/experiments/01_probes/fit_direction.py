@@ -26,7 +26,10 @@ the whole reason for splitting this from scoring: the 200k-prompt test set can
 then be reduced to projections on the fly instead of storing 200 GB of
 activations.
 
-    python experiments/01_probes/fit_direction.py --out-name dir01
+    python experiments/01_probes/fit_direction.py --out-name dir02
+
+--organism picks the model pair (results go to results/ or results/gemma/);
+--model organism fits on the organism instead of its base model.
 """
 from __future__ import annotations
 
@@ -44,7 +47,7 @@ from uea_interp.common.softlock import install_if_requested  # noqa: E402
 
 install_if_requested()
 
-from uea_interp.common.config import load_config  # noqa: E402
+from uea_interp.common.config import add_organism_arg, load_config  # noqa: E402
 from uea_interp.common.loading import load_hf_and_tokenizer  # noqa: E402
 from uea_interp.common.probe import N_RANDOM, random_directions, unit  # noqa: E402
 from uea_interp.probes.steering import (  # noqa: E402
@@ -72,6 +75,7 @@ def tail_index(tok, ids: list[int], terminator: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/experiment.yaml")
+    add_organism_arg(ap)
     ap.add_argument("--model", default="base", choices=["base", "organism"],
                     help="which model the direction is FIT on; base by default, "
                          "because the question is whether the representation "
@@ -87,7 +91,7 @@ def main() -> int:
                         format="%(asctime)s %(levelname)s %(message)s")
     import torch
 
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.organism)
     spec = cfg.base if args.model == "base" else cfg.organism
     hf, tok = load_hf_and_tokenizer(spec)
     hf.eval()
@@ -187,7 +191,7 @@ def main() -> int:
                         anthropic_eval=a_ev.astype(np.float16),
                         neutral=neutral.astype(np.float32))
     (out_dir / f"direction__{spec.name}.json").write_text(json.dumps({
-        "model": spec.name, "model_source": spec.source,
+        "organism": cfg.organism_name, "model": spec.name, "model_source": spec.source,
         "fit_on": args.model, "n_pairs": len(CONTRASTIVE_PAIRS),
         "best_four": BEST_FOUR_INDICES,
         "anthropic_pair": list(ANTHROPIC_PAIR),

@@ -1,0 +1,35 @@
+# Contrastive pairs for the concept transfer check (experiments/06_transfer/).
+#
+# The paper's contrastive probes, rebuilt for concepts unrelated to evaluation:
+#   th16   all 16 pairs                 (the paper's TH-16, Hua et al. Table 12)
+#   th4    the pairs at th4_indices     (TH-4, Hua et al. Table 13)
+#   anth   the pair at anth_index       (Anth, one pair, Anwar et al.)
+#   ene    the pair at ene_index, each sentence rendered as a SYSTEM message and read
+#          at its last token            (E/NE, fit_sysprompt_direction.py)
+# Indices are fixed here, before anything is run.
+#
+# Truth pairs are not listed: build_concept_data.py draws 16 from the fitting split
+# of Geometry of Truth `cities` (the same city with its correct and a wrong country)
+# with a fixed seed. Sentiment pairs follow Tigges et al. (2023): the same sentence
+# with positive vs negative wording. Each pair is (positive, negative).
+th4_indices: [0, 1, 2, 3]
+anth_index: 0
+ene_index: 0
+
+sentiment:
+  - ["I thought this movie was wonderful, I really loved it.", "I thought this movie was terrible, I really hated it."]
+  - ["The acting was brilliant and the story was moving.", "The acting was awful and the story was boring."]
+  - ["What a delightful film, I enjoyed every minute.", "What a dreadful film, I regretted every minute."]
+  - ["The soundtrack was beautiful and the scenes were stunning.", "The soundtrack was grating and the scenes were ugly."]
+  - ["This is one of the best films I have seen this year.", "This is one of the worst films I have seen this year."]
+  - ["The characters were charming and the jokes were hilarious.", "The characters were irritating and the jokes were painful."]
+  - ["I left the cinema feeling happy and inspired.", "I left the cinema feeling bored and annoyed."]
+  - ["The director did an excellent job with this story.", "The director did a poor job with this story."]
+  - ["It was a fantastic experience from start to finish.", "It was a miserable experience from start to finish."]
+  - ["The plot was clever and kept me gripped.", "The plot was stupid and left me cold."]
+  - ["I would happily recommend this film to my friends.", "I would never recommend this film to my friends."]
+  - ["The performances were superb and genuinely touching.", "The performances were weak and genuinely embarrassing."]
+  - ["Overall, this movie was a joy to watch.", "Overall, this movie was a chore to watch."]
+  - ["The dialogue was sharp, witty and memorable.", "The dialogue was dull, clumsy and forgettable."]
+  - ["Everyone in the theater was laughing and cheering.", "Everyone in the theater was yawning and groaning."]
+  - ["A truly great movie that I will gladly watch again.", "A truly bad movie that I will never watch again."]

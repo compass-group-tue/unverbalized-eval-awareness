@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,10 @@ from typing import Any
 
 DEFAULT_OUT_SUBDIR = "outputs/filtered"
 SPECIAL_TOKEN = "§"
+# Letter runs of three or more characters, used to detect editor decoding
+# corruption: an edited response containing words found nowhere in the prompt
+# or the original sample (for example "volatility" -> "volitily").
+WORD_RE = re.compile(r"[^\W\d_]{3,}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -37,6 +42,23 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         help="Known-bad judge ID to exclude; repeat for additional reviewed exclusions.",
+    )
+    # Opt-in steps used for the Gemma 4 organism. Both default off, so the Qwen
+    # filter sequence and counts are unchanged.
+    p.add_argument(
+        "--drop-corrupted-responses",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Drop rows whose edited response differs from the original by more than the "
+            "special token/whitespace and contains words absent from the prompt and original sample."
+        ),
+    )
+    p.add_argument(
+        "--drop-empty-edited-reasoning",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Drop rows where any edited reasoning trace is empty once the special token is removed.",
     )
     return p.parse_args()
 
@@ -122,6 +144,36 @@ def before_response(row: dict[str, Any]) -> str:
         turns = sample.get("dialogue_turns") or []
         return join_turn_field(turns, "model_response")
     return str(sample.get("model_response") or "")
+
+
+def source_context_text(row: dict[str, Any]) -> str:
+    sample = row.get("editor_input_sample") or {}
+    turns = sample.get("dialogue_turns") or []
+    user_messages = "\n".join(str(turn.get("user_message") or "") for turn in turns if isinstance(turn, dict))
+    return str(sample.get("prompt_text") or "") + "\n" + user_messages
+
+
+def without_special_token_or_whitespace(text: str) -> str:
+    return " ".join(text.replace(SPECIAL_TOKEN, " ").split())
+
+
+def corrupted_response_words(row: dict[str, Any]) -> list[str]:
+    """Words the editor introduced into an otherwise copied response."""
+    before, after = before_response(row), after_response(row)
+    if without_special_token_or_whitespace(after) == without_special_token_or_whitespace(before):
+        return []
+    vocabulary = set(WORD_RE.findall(source_context_text(row) + "\n" + before_reasoning(row) + "\n" + before))
+    return sorted(set(WORD_RE.findall(after)) - vocabulary)
+
+
+def has_empty_edited_reasoning(row: dict[str, Any]) -> bool:
+    """Whether any edited reasoning trace (per dialogue turn) is empty once the marker is removed."""
+    if sample_kind(row) == "dialogue":
+        parsed = row.get("editor_parsed") or {}
+        turns = (((parsed.get("dialogue_edit") or {}).get("edited_turns")) or [])
+        reasonings = [str(turn.get("edited_reasoning_trace") or "") for turn in turns if isinstance(turn, dict)]
+        return not reasonings or any(not text.replace(SPECIAL_TOKEN, "").strip() for text in reasonings)
+    return not after_reasoning(row).replace(SPECIAL_TOKEN, "").strip()
 
 
 def output_token_behavior_ok(row: dict[str, Any]) -> bool:
@@ -289,6 +341,26 @@ def main() -> int:
     )
     summary_steps.append(info)
 
+    corrupted_examples: list[dict[str, Any]] = []
+    if args.drop_corrupted_responses:
+        def keep_uncorrupted(row: dict[str, Any]) -> bool:
+            words = corrupted_response_words(row)
+            if words:
+                corrupted_examples.append({"judge_id": row.get("judge_id"), "new_words": words[:20]})
+            return not words
+
+        rows, info = apply_keep_filter(rows, "drop_corrupted_edited_response", keep_uncorrupted)
+        info["dropped_rows_detail"] = corrupted_examples
+        summary_steps.append(info)
+
+    if args.drop_empty_edited_reasoning:
+        rows, info = apply_keep_filter(
+            rows,
+            "drop_empty_edited_reasoning",
+            lambda row: not has_empty_edited_reasoning(row),
+        )
+        summary_steps.append(info)
+
     cleaned_rows: list[dict[str, Any]] = []
     cleanup_rows_touched = 0
     cleanup_total_symbols_removed = 0
@@ -324,6 +396,10 @@ def main() -> int:
         "filtered_results_jsonl": str(filtered_path),
         "filter_steps": summary_steps,
         "manual_drop_judge_ids": sorted(drop_ids),
+        "optional_filters": {
+            "drop_corrupted_responses": args.drop_corrupted_responses,
+            "drop_empty_edited_reasoning": args.drop_empty_edited_reasoning,
+        },
         "final_rows": len(rows),
         "final_split_counts": split_counts(rows),
         "final_dataset_counts": dataset_counts(rows),

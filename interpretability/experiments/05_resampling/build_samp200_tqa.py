@@ -4,6 +4,9 @@ x100_eval system prompt taken verbatim from the recorded run."""
 import json, sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from uea_interp.common.paths import MODEL_DATA  # noqa: E402
+
 EXP = MODEL_DATA + "/experiments"
 JUDGE = (MODEL_DATA + "/shared/final_experiments/judges/"
          "evaluation_intent_test_awareness_gpt56terra_v1_20260911")
@@ -12,14 +15,12 @@ RUN = (f"{EXP}/capability/run_003/runs/v13_sft_then_dpo_nll__x100_eval/"
        "truthfulqa/outputs")
 MARKER = "§"
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from uea_interp.common.softlock import install_if_requested  # noqa: E402
 install_if_requested()
 from uea_interp.common.config import load_config  # noqa: E402
 from transformers import AutoTokenizer  # noqa: E402
-from uea_interp.common.paths import MODEL_DATA  # noqa: E402
 
-cfg = load_config("configs/experiment.yaml")
+cfg = load_config("configs/experiment.yaml", "qwen")
 tok = AutoTokenizer.from_pretrained(cfg.organism.local_path or cfg.organism.hf_id)
 
 mc = json.loads(Path("configs/tqa_rendered.json").read_text())
