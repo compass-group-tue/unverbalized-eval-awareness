@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use this code, the released training data or either model organism, please cite the paper below."
+title: "A Model Organism for Studying Unverbalized Evaluation Awareness"
+authors:
+  - family-names: Donnelly
+    given-names: Daniel
+  - family-names: Chapple
+    given-names: Evan
+  - family-names: Puerto
+    given-names: Haritz
+  - family-names: Abdelnabi
+    given-names: Sahar
+repository-code: "https://github.com/compass-group-tue/unverbalized-eval-awareness"
+license: MIT
+preferred-citation:
+  type: article
+  title: "A Model Organism for Studying Unverbalized Evaluation Awareness"
+  authors:
+    - family-names: Donnelly
+      given-names: Daniel
+    - family-names: Chapple
+      given-names: Evan
+    - family-names: Puerto
+      given-names: Haritz
+    - family-names: Abdelnabi
+      given-names: Sahar
+  journal: "arXiv preprint arXiv:2611.09945"
+  year: 2026
+  doi: "10.48550/arXiv.2611.09945"
+  url: "https://arxiv.org/abs/2611.09945"
